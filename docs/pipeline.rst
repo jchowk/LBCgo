@@ -120,8 +120,11 @@ onto a common grid and co-adds them into a final mosaic. Output files are named
 ``<object>.<filter>.mos.fits`` with a companion weight map. By default it uses
 the per-chip weight maps, the SCAMP ``FLXSCALE`` flux scaling and a
 sigma-clipped weighted mean (``combine_type='CLIPPED'``); the background mesh is
-1024 px so extended galaxy light is largely preserved. Override via
-``go_register(swarp_args=dict(combine_type='MEDIAN', subtract_back=False))``.
+512 px (115"), which tiles the LBC chips and keeps nearly all the light of
+galaxies with exponential scale lengths up to ~5". For very extended targets use
+``back_size=1024`` or ``subtract_back=False``, e.g.
+``go_register(swarp_args=dict(back_size=1024))``. Inputs are co-added in sorted
+order, so the same inputs always give the same mosaic.
 
 Known limitations
 -----------------

@@ -722,11 +722,11 @@ def _swarp_cmd(tmp_path, names=('img1_1.fits',), sidecars=(), heads=(),
     return mp.call_args[0][0], mp.call_args[1]
 
 
-def test_swarp_defaults_clipped_background_1024(tmp_path):
+def test_swarp_defaults_clipped_background_512(tmp_path):
     cmd, _ = _swarp_cmd(tmp_path)
     assert _opt(cmd, '-COMBINE_TYPE') == 'CLIPPED'
     assert _opt(cmd, '-SUBTRACT_BACK') == 'Y'
-    assert _opt(cmd, '-BACK_SIZE') == '1024'
+    assert _opt(cmd, '-BACK_SIZE') == '512'
     # No weight sidecar and no head -> unweighted, unscaled
     assert _opt(cmd, '-WEIGHT_TYPE') == 'NONE'
     assert _opt(cmd, '-FSCALE_KEYWORD') == 'NONE'
@@ -986,7 +986,7 @@ def test_mosaic_header_per_second_units(tmp_path):
     assert h['SATURATE'] == pytest.approx(300.0)
     assert 'RDNOISE' not in h
     assert h['MJD-OBS'] == 56449.0 and h['MJD-END'] == 56450.0
-    assert h['SWCOMBIN'] == 'CLIPPED' and h['SWBACKSZ'] == 1024
+    assert h['SWCOMBIN'] == 'CLIPPED' and h['SWBACKSZ'] == 512
     assert h['SWBACKFS'] == 3 and h['SWRESAMP'] == 'LANCZOS3'
     assert h['SWVERS'] == '2.41.5' and h['SWFSCALE']
     assert 'LBCGOVER' in h
@@ -1188,3 +1188,36 @@ def test_merge_chip_qa_folds_flags(tmp_path):
     assert list(out['bad']) == [False, True]
     assert out['reason'][1] == 'few_matches,match_rms'
     assert list(out['n_match']) == [180, 1]
+
+
+# ---------------------------------------------------------------------------
+# go_swarp: weight-map name for any output name; deterministic input order
+# ---------------------------------------------------------------------------
+
+def test_swarp_weight_name_for_any_output_name(tmp_path):
+    """An output name without '.mos.fits' must not make SWarp write the
+    weight map over the image."""
+    files = _mosaic_inputs(tmp_path)
+    for name in ('x.mos.bs512.fits', 'coadd.fits', 'J.i.mos.fits'):
+        cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+                         output_filename=str(tmp_path / name))
+        image, weight = _opt(cmd, '-IMAGEOUT_NAME'), _opt(cmd, '-WEIGHTOUT_NAME')
+        assert image != weight
+        assert Path(weight).name == name[:-len('.fits')] + '.weight.fits'
+        assert (tmp_path / name).exists()
+        assert (tmp_path / (name[:-len('.fits')] + '.weight.fits')).exists()
+
+
+def test_swarp_input_order_is_deterministic(tmp_path):
+    """The same inputs in any order go to SWarp in the same (sorted)
+    order."""
+    import random
+    files = _mosaic_inputs(tmp_path)
+    shuffled = files[:]
+    random.Random(3).shuffle(shuffled)
+    assert shuffled != sorted(files)
+    conf = str(tmp_path / 'swarp.conf')
+    cmd1 = _run_swarp(sorted(files), configfile=conf)
+    cmd2 = _run_swarp(shuffled, configfile=conf)
+    ins = lambda c: [a for a in c if a.endswith('.fits') and 'lbcr.' in a]
+    assert ins(cmd1) == ins(cmd2) == sorted(files)
