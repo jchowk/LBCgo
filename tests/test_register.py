@@ -785,6 +785,22 @@ def test_swarp_nonzero_exit_raises(tmp_path):
             go_swarp([str(f)], verbose=False)
 
 
+def _fake_swarp(cmd, **kw):
+    """Stand-in for SWarp: write a small valid mosaic, weight and XML where
+    the command says."""
+    for flag in ('-IMAGEOUT_NAME', '-WEIGHTOUT_NAME'):
+        hdr = fits.Header()
+        for k, v in [('EXPTIME', 200.0), ('GAIN', 1.75), ('RDNOISE', 11.0),
+                     ('SATURATE', 65536.0)]:
+            hdr[k] = v
+        fits.PrimaryHDU(np.zeros((4, 4), 'f4'), hdr).writeto(
+            cmd[cmd.index(flag) + 1], overwrite=True)
+    if '-XML_NAME' in cmd:
+        Path(cmd[cmd.index('-XML_NAME') + 1]).write_text(
+            '<PARAM name="Version" datatype="char" value="2.41.5"/>')
+    return make_mock_process()
+
+
 def test_swarp_stages_paths_with_spaces(tmp_path):
     spaced = tmp_path / 'with space'
     spaced.mkdir()
@@ -797,20 +813,18 @@ def test_swarp_stages_paths_with_spaces(tmp_path):
     out = {}
 
     def fake_popen(cmd, **kw):
-        # Pretend SWarp wrote its products where it was told to
-        for flag in ('-IMAGEOUT_NAME', '-WEIGHTOUT_NAME'):
-            open(cmd[cmd.index(flag) + 1], 'wb').close()
         out['cmd'], out['kw'] = cmd, kw
-        return make_mock_process()
+        return _fake_swarp(cmd)
 
     with patch('shutil.which', return_value='/usr/bin/swarp'), \
-         patch('LBCgo.lbcregister.Popen', side_effect=fake_popen), \
-         patch('astropy.io.fits.setval'):
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_popen):
         go_swarp([str(f)], configfile=str(conf), verbose=False)
     assert out['kw']['cwd'] is not None
     assert not any(' ' in c for c in out['cmd'])
-    assert (tmp_path / 'NGC891.g.mos.fits').exists()
-    assert (tmp_path / 'NGC891.g.mos.weight.fits').exists()
+    # Products land next to the inputs (item 8), XML brought out of staging
+    for name in ('NGC891.g.mos.fits', 'NGC891.g.mos.weight.fits',
+                 'NGC891.g.mos.swarp.xml', 'NGC891.g.mos.inputs.ecsv'):
+        assert (spaced / name).exists(), name
 
 
 def test_register_forwards_swarp_args(tmp_path):
@@ -911,3 +925,103 @@ def test_joint_scamp_server_catalog_when_local_refcat_off(tmp_path):
     cmd = mp.call_args_list[0][0][0]
     assert _opt(cmd, '-ASTREF_CATALOG') == 'GAIA-DR3'
     assert '-ASTREFCAT_NAME' not in cmd
+
+
+# ---------------------------------------------------------------------------
+# Mosaic header units / provenance and output location (testbed items 8, 10)
+# ---------------------------------------------------------------------------
+
+def _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=True, nexp=2):
+    """Chip images (+ .head with FLXSCALE, + weight with GAIN) for go_swarp."""
+    files = []
+    for k in range(nexp):
+        for chip in (1, 2):
+            name = f'lbcr.2013060{k}.000000_{chip}.fits'
+            f = write_lbc_file(tmp_path, name, imagetyp='object',
+                               filter_name='i-SLOAN', object_name='J1619+3342',
+                               nx=NX_SCIENCE, exptime=exptime)
+            with fits.open(f, mode='update') as h:
+                h[0].header['MJD-OBS'] = 56449.0 + k
+                h[0].header['SATURATE'] = 60000.0
+            fs = (1.0 / exptime) * (1 + 0.02 * k) if fscale_per_s else 1.0 + 0.02 * k
+            (tmp_path / name.replace('.fits', '.head')).write_text(
+                fits.Card('FLXSCALE', fs, 'flux scale').image + '\n' +
+                'END'.ljust(80) + '\n')
+            w = fits.PrimaryHDU(np.ones((NY, NX_SCIENCE), 'f4'))
+            w.header['GAIN'] = 1.8 + 0.1 * chip
+            w.writeto(tmp_path / name.replace('.fits', '.weight.fits'))
+            files.append(str(f))
+    return files
+
+
+def _run_swarp(files, **kw):
+    from LBCgo.lbcregister import go_swarp
+    with patch('shutil.which', return_value='/usr/bin/swarp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=_fake_swarp) as mp:
+        go_swarp(files, verbose=False, **kw)
+    return mp.call_args[0][0]
+
+
+def test_swarp_writes_mosaic_next_to_inputs(tmp_path, monkeypatch):
+    d = tmp_path / 'combined' / 'i-SLOAN'
+    d.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)               # cwd is NOT the input dir
+    files = _mosaic_inputs(d)
+    cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    assert (d / 'J1619+3342.i.mos.fits').exists()
+    assert (d / 'J1619+3342.i.mos.weight.fits').exists()
+    assert (d / 'J1619+3342.i.mos.swarp.xml').exists()
+    assert not (tmp_path / 'J1619+3342.i.mos.fits').exists()
+
+
+def test_mosaic_header_per_second_units(tmp_path):
+    files = _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=True)
+    (tmp_path / 'swarp.conf').write_text('BACK_FILTERSIZE 3\n'
+                                         'RESAMPLING_TYPE LANCZOS3\n')
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    assert h['BUNIT'] == 'ADU/s'
+    assert h['EXPTIME'] == 1.0
+    assert h['TEXPTIME'] == pytest.approx(400.0)        # 2 exposures
+    assert h['NCOMBINE'] == 2 and h['NINPUT'] == 4
+    # median gain of (1.9, 2.0, 1.9, 2.0) x TEXPTIME
+    assert h['GAIN'] == pytest.approx(1.95 * 400.0)
+    # lowest SATURATE x FLXSCALE = 60000 / 200
+    assert h['SATURATE'] == pytest.approx(300.0)
+    assert 'RDNOISE' not in h
+    assert h['MJD-OBS'] == 56449.0 and h['MJD-END'] == 56450.0
+    assert h['SWCOMBIN'] == 'CLIPPED' and h['SWBACKSZ'] == 1024
+    assert h['SWBACKFS'] == 3 and h['SWRESAMP'] == 'LANCZOS3'
+    assert h['SWVERS'] == '2.41.5' and h['SWFSCALE']
+    assert 'LBCGOVER' in h
+    t = Table.read(tmp_path / 'J1619+3342.i.mos.inputs.ecsv')
+    assert len(t) == 4 and set(t['chip']) == {1, 2}
+    np.testing.assert_allclose(sorted(set(t['flxscale'])),
+                               [1 / 200., 1.02 / 200.])
+
+
+def test_mosaic_header_adu_without_per_second_scaling(tmp_path):
+    files = _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=False)
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+               use_fscale=False)
+    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    assert h['BUNIT'] == 'ADU'
+    assert h['EXPTIME'] == pytest.approx(200.0)
+    assert h['GAIN'] == pytest.approx(1.95 * 2)          # x NCOMBINE
+    assert h['SATURATE'] == pytest.approx(60000.0)
+    assert not h['SWFSCALE']
+
+
+def test_mosaic_header_astrometry_provenance(tmp_path):
+    files = _mosaic_inputs(tmp_path)
+    qa = Table({'ref_rms_x': [0.03, 0.04], 'ref_rms_y': [0.02, 0.05],
+                'bad': [False, True]})
+    qa.meta.update(astref_catalog='GAIA-DR3', refcat_epoch=2013.96,
+                   refcat_service='GAVO', scamp_version='2.15.0')
+    qa.write(tmp_path / 'astrometry_qa.ecsv')
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    assert h['ASTRRMS1'] == pytest.approx(0.035)
+    assert h['ASTRNBAD'] == 1
+    assert h['ASTREFEP'] == pytest.approx(2013.96)
+    assert h['ASTREFSV'] == 'GAVO' and h['SCAMPVER'] == '2.15.0'

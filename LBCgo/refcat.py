@@ -279,8 +279,12 @@ def write_scamp_refcat(table, filename, epoch=GAIA_EPOCH):
         fits.Card('COMMENT', 'Gaia DR3 reference catalog written by LBCgo').image,
         fits.Card('EPOCH', float(epoch), 'Epoch of positions (Julian yr)').image,
     ])
-    fits.HDUList([fits.PrimaryHDU(), imhead, objects]).writeto(
-        filename, overwrite=True)
+    primary = fits.PrimaryHDU()
+    primary.header['REFEPOCH'] = (float(epoch), '[yr] epoch of the positions')
+    primary.header['REFSERV'] = (str(table.meta.get('SERVICE', 'unknown')),
+                                 'Gaia DR3 service queried')
+    primary.header['NREF'] = (n, 'Number of reference stars')
+    fits.HDUList([primary, imhead, objects]).writeto(filename, overwrite=True)
     _space_pad_imhead(filename)
     return filename
 
