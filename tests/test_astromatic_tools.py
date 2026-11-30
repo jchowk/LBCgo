@@ -10,7 +10,11 @@ installed; the SCAMP test also needs a SCAMP that knows ``ASTREFEPOCH_TYPE``
 
 Field: two 768 x 768 chips side by side (64 px gap) at 0.225"/px, two
 exposures dithered by ~25", 560 Gaussian stars (FWHM 4 px, mag 17-22.5) on a
-1000 ADU sky: ~120 stars per chip. With 512 x 512 chips (~50 stars each),
+1000 ADU sky: ~120 stars per chip. The registration test adds a third chip,
+"chip 4", above the pair and rotated by 90 deg on the sky as LBC's chip 4 is
+(its CD matrix is [[0, +s], [+s, 0]] against [[-s, 0], [0, +s]] for chips
+1-3), covered by extra stars drawn from a separate generator so that the
+original 560 are unchanged. With 512 x 512 chips (~50 stars each),
 SCAMP's first (LOOSE, chip-by-chip) match locked onto a false solution in
 one field in eight; at this size 12 of 12 fields solved. The reference
 catalog for SCAMP is a local FITS_LDAC file holding the true star positions,
@@ -56,6 +60,15 @@ PIXSCALE = 0.225 / 3600.0            # deg/px
 NX = NY = 768
 CHIP_X0 = {1: 0, 2: NX + 64}         # chip origin in focal-plane pixels
 FP_CENTER = ((CHIP_X0[2] + NX) / 2.0, NY / 2.0)
+# Chip 4: above chips 1-2 (64 px gap), centred on the focal plane, rotated
+# 90 deg on the sky. Its pixel x runs north, pixel y runs west, matching
+# real LBC chip-4 headers (CD1_2 = CD2_1 = +scale, CD1_1 = CD2_2 = 0).
+CHIP4_GAP = 64
+CHIP4_CD = [[0.0, PIXSCALE], [PIXSCALE, 0.0]]
+# 1-based CRPIX putting the focal-plane centre at the right offset:
+# eta = s (x + 1 - CRPIX1) spans [NY/2 + gap, NY/2 + gap + NX] px north,
+# xi = s (y + 1 - CRPIX2) spans [-NY/2, +NY/2] px.
+CHIP4_CRPIX = [1.0 - (NY / 2.0 + CHIP4_GAP), NY / 2.0 + 1.0]
 RA0, DEC0 = 150.0, 30.0
 SIGMA_PX = 4.0 / 2.3548              # FWHM 4 px (0.9")
 SKY, GAIN, RDNOISE = 1000.0, 2.0, 10.0
@@ -67,8 +80,13 @@ POINTING_ERRORS = [(3.0, -2.0), (-2.0, 4.0)]
 OBJECT, FILTER = 'NGC891', 'g-SLOAN'
 
 
-def _stars(seed=1, n=560):
-    """Table of true star positions (deg) and magnitudes."""
+def _stars(seed=1, n=560, chip4=False):
+    """Table of true star positions (deg) and magnitudes.
+
+    With `chip4`, stars at the same surface density are added over chip 4
+    (and the dither margin) from a separate generator; the first `n` stars
+    are the same either way.
+    """
     rng = np.random.default_rng(seed)
     half_ra = 0.5 * (CHIP_X0[2] + NX + 200) * PIXSCALE / np.cos(np.radians(DEC0))
     half_dec = 0.5 * (NY + 200) * PIXSCALE
@@ -76,6 +94,19 @@ def _stars(seed=1, n=560):
         rng.uniform(-half_ra, half_ra, n)
     dec = DEC0 + 7.5 / 3600 + rng.uniform(-half_dec, half_dec, n)
     mag = rng.uniform(17.0, 22.5, n)
+    if chip4:
+        rng4 = np.random.default_rng(seed + 1000)
+        # Chip 4 box (+100 px margin), north of the box above
+        h_ra4 = 0.5 * (NY + 200) * PIXSCALE / np.cos(np.radians(DEC0))
+        dec_lo = DEC0 + 7.5 / 3600 + half_dec
+        dec_hi = DEC0 + (NY / 2.0 + CHIP4_GAP + NX + 100) * PIXSCALE + 15.0 / 3600
+        area = (2 * h_ra4 * np.cos(np.radians(DEC0))) * (dec_hi - dec_lo)
+        density = n / ((2 * half_ra * np.cos(np.radians(DEC0))) * (2 * half_dec))
+        n4 = int(round(density * area))
+        ra = np.concatenate([ra, RA0 + 10.0 / 3600 / np.cos(np.radians(DEC0))
+                             + rng4.uniform(-h_ra4, h_ra4, n4)])
+        dec = np.concatenate([dec, rng4.uniform(dec_lo, dec_hi, n4)])
+        mag = np.concatenate([mag, rng4.uniform(17.0, 22.5, n4)])
     return ra, dec, mag
 
 
@@ -92,8 +123,12 @@ def _chip_wcs(exposure, chip, error=False):
     w = WCS(naxis=2)
     w.wcs.ctype = ['RA---TAN', 'DEC--TAN']
     w.wcs.crval = _pointing(exposure, error)
-    w.wcs.crpix = [FP_CENTER[0] - CHIP_X0[chip] + 1.0, FP_CENTER[1] + 1.0]
-    w.wcs.cd = [[-PIXSCALE, 0.0], [0.0, PIXSCALE]]
+    if chip == 4:
+        w.wcs.crpix = CHIP4_CRPIX
+        w.wcs.cd = CHIP4_CD
+    else:
+        w.wcs.crpix = [FP_CENTER[0] - CHIP_X0[chip] + 1.0, FP_CENTER[1] + 1.0]
+        w.wcs.cd = [[-PIXSCALE, 0.0], [0.0, PIXSCALE]]
     return w
 
 
@@ -351,17 +386,26 @@ def test_swarp_coadd_places_stars(tmp_path):
 @needs_swarp
 @pytest.mark.filterwarnings('ignore:Removed redundant SIP')
 def test_register_recovers_true_wcs(tmp_path):
-    """go_register on chips whose header WCS is off by a few arcsec: the
-    SCAMP solution puts every star within 0.05" of its true position, the
-    QA table flags nothing, and the mosaic has the stars where they are."""
+    """go_register on chips 1, 2 and the rotated chip 4, whose header WCS
+    is off by a few arcsec: the SCAMP solution puts every star within 0.07"
+    of its true position (rms < 0.02" per chip), chip 4 keeps its 90 deg
+    rotation, the QA table flags nothing, and the mosaic has the stars
+    where they are.
+
+    Measured with the LOOSE schedule (4 iterations): rms 0.013-0.018" on
+    chips 1-2 and 0.003" on chip 4, worst star 0.056", mosaic 0.054".
+    The old LOOSE -> FIX_FOCALPLANE schedule gives 0.020" / 0.085" on chip
+    1 here (it passed the earlier two-chip version, a perfectly rigid,
+    unrotated focal plane, but lost whole chips on real LBC data).
+    """
     import LBCgo
     from LBCgo.lbcregister import go_register
-    stars = _stars()
+    stars = _stars(chip4=True)
     ra, dec, mag = stars
     fdir = tmp_path / OBJECT / FILTER
     fdir.mkdir(parents=True)
     files = {(e, c): _write_chip(fdir, e, c, stars, error=True)
-             for e in range(2) for c in (1, 2)}
+             for e in range(2) for c in (1, 2, 4)}
 
     refcat = _write_refcat(tmp_path / 'refcat.ldac', stars)
     conf = Path(LBCgo.__path__[0]) / 'conf' / 'scamp.lbc.conf'
@@ -377,11 +421,11 @@ def test_register_recovers_true_wcs(tmp_path):
     r0, d0 = w_raw.all_pix2world(x, y, 0)
     assert np.median(_sky_sep_arcsec(r0, d0, ra, dec)) > 2.0
 
-    go_register([str(fdir)], lbc_chips=[1, 2], astrometric_catalog='FILE',
+    go_register([str(fdir)], lbc_chips=[1, 2, 4], astrometric_catalog='FILE',
                 scamp_args={'configfile': str(local_conf)}, verbose=False)
 
     qa = Table.read(fdir / 'astrometry_qa.ecsv')
-    assert len(qa) == 4 and not np.any(qa['bad'])
+    assert len(qa) == 6 and not np.any(qa['bad'])
 
     for (e, c), path in files.items():
         head = Path(str(path).replace('.fits', '.head'))
@@ -397,20 +441,15 @@ def test_register_recovers_true_wcs(tmp_path):
         rs, ds = w.all_pix2world(x[sel], y[sel], 0)
         sep = _sky_sep_arcsec(rs, ds, ra[sel], dec[sel])
         assert np.sqrt(np.mean(sep**2)) < 0.02, (e, c)
-        # Worst star 0.08" (was 0.05"). With MOSAIC_TYPE LOOSE in every
-        # iteration the per-chip rms here is 0.016-0.018" and the worst
-        # interior star 0.038-0.072". FIX_FOCALPLANE does better on this
-        # synthetic focal plane (two chips, perfectly rigid, none rotated:
-        # rms 0.008-0.010"), but on real LBC data (J1619+3342 g/r/i,
-        # 2013+2014) it lost whole chips (0-3 Gaia matches; others at
-        # 0.26-0.47") while LOOSE gave 0.02-0.09" on every chip. See
-        # scamp_iteration_settings.
-        assert np.max(sep) < 0.08, (e, c)
+        assert np.max(sep) < 0.07, (e, c)
+        if c == 4:
+            # Still rotated by 90 deg: the CD matrix is off-diagonal
+            assert abs(hdr['CD1_2']) > 100 * abs(hdr['CD1_1']), (e, c)
+            assert abs(hdr['CD2_1']) > 100 * abs(hdr['CD2_2']), (e, c)
 
     image, _, px, py, sel = _mosaic_stars(
         fdir / f'{OBJECT}.g.mos.fits',          # mosaics go next to the inputs
         fdir / f'{OBJECT}.g.mos.weight.fits', stars)
     assert sel.sum() >= 10
     cx, cy, _ = _measure(image, px, py)
-    # 0.08" (was 0.03"): measured 0.056" with the LOOSE schedule (see above)
-    assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.08
+    assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.07
