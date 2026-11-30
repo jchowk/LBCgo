@@ -29,6 +29,8 @@ def _gaia_table(n=5):
     t['phot_g_mean_flux_over_error'] = np.full(n, 1000.)
     t['ruwe'] = np.full(n, 1.0)
     t['astrometric_params_solved'] = np.full(n, 31, dtype=np.int16)
+    # The cone a query for these stars would have used (cache coverage)
+    t.meta.update(CEN_RA=244.8, CEN_DEC=33.7, RADIUS=1.0)
     return t
 
 
@@ -188,13 +190,94 @@ def test_build_scamp_refcat_propagates_to_mean_field_epoch(tmp_path):
 
 
 def test_build_scamp_refcat_bad_epoch_keeps_gaia_epoch(tmp_path):
-    from astropy.utils.exceptions import AstropyUserWarning
+    from LBCgo.exceptions import LBCgoWarning
     from LBCgo.refcat import build_scamp_refcat, GAIA_EPOCH
     a = _chip_with_wcs(tmp_path / 'a_1.fits', 244.8, 33.7)   # no MJD-OBS
     t = _gaia_table()
     t.write(tmp_path / 'refcat_gaiadr3.fits')
-    with pytest.warns(AstropyUserWarning, match='no proper-motion'):
+    with pytest.warns(LBCgoWarning, match='no proper-motion'):
         path = build_scamp_refcat([a], str(tmp_path), verbose=False)
     d = fits.getdata(path, 'LDAC_OBJECTS')
     assert np.all(d['OBSDATE'] == GAIA_EPOCH)
     np.testing.assert_allclose(d['Y_WORLD'], t['dec'])
+
+
+# ---------------------------------------------------------------------------
+# Cache reuse only when the cached cone covers the field (PR #30 review)
+# ---------------------------------------------------------------------------
+
+def _count_queries(monkeypatch):
+    from LBCgo import refcat
+    calls = []
+
+    def fake(service, center, radius):
+        calls.append((service, center, radius))
+        return _gaia_table(3)
+    monkeypatch.setattr(refcat, '_query_service', fake)
+    return calls
+
+
+def test_cache_covers():
+    from LBCgo.refcat import cache_covers
+    meta = dict(CEN_RA=244.8, CEN_DEC=33.7, RADIUS=0.3)
+    c = SkyCoord(244.8, 33.7, unit='deg')
+    assert cache_covers(meta, c, 0.3 * u.deg)
+    assert cache_covers(meta, c, 0.2 * u.deg)
+    assert not cache_covers(meta, c, 0.31 * u.deg)
+    # same radius, centre moved by 0.05 deg: no longer contained
+    off = SkyCoord(244.8, 33.75, unit='deg')
+    assert not cache_covers(meta, off, 0.3 * u.deg)
+    assert cache_covers(meta, off, 0.25 * u.deg)
+    assert not cache_covers({}, c, 0.1 * u.deg)          # cone not recorded
+
+
+def test_cache_reused_when_it_covers(tmp_path, monkeypatch):
+    from LBCgo import refcat
+    calls = _count_queries(monkeypatch)
+    cache = tmp_path / 'cache.fits'
+    _gaia_table().write(cache)                           # cone r = 1 deg
+    t = refcat.query_gaia_dr3(SkyCoord(244.9, 33.7, unit='deg'),
+                              0.3 * u.deg, cache_file=str(cache),
+                              verbose=False)
+    assert calls == [] and len(t) == 5
+
+
+@pytest.mark.parametrize('meta', [dict(CEN_RA=244.8, CEN_DEC=33.7, RADIUS=0.1),
+                                  dict(CEN_RA=250.0, CEN_DEC=33.7, RADIUS=0.5),
+                                  None])
+def test_cache_requeried_when_it_does_not_cover(tmp_path, monkeypatch, meta):
+    """A cache for a smaller or different cone, or with no cone recorded,
+    is replaced by a fresh query that records the new cone."""
+    from LBCgo import refcat
+    calls = _count_queries(monkeypatch)
+    cache = tmp_path / 'cache.fits'
+    t0 = _gaia_table()
+    t0.meta.clear()
+    if meta:
+        t0.meta.update(meta)
+    t0.write(cache)
+    center = SkyCoord(244.8, 33.7, unit='deg')
+    t = refcat.query_gaia_dr3(center, 0.3 * u.deg, cache_file=str(cache),
+                              verbose=False)
+    assert len(calls) == 1 and len(t) == 3
+    new = Table.read(cache)
+    assert new.meta['RADIUS'] == pytest.approx(0.3)
+    assert refcat.cache_covers(new.meta, center, 0.3 * u.deg)
+
+
+def test_cache_slack_allows_small_footprint_shift(tmp_path, monkeypatch):
+    """With cache_slack, a cone that pokes a few arcsec outside the cached
+    one (within the slack) reuses the cache; without it, it re-queries."""
+    from LBCgo import refcat
+    calls = _count_queries(monkeypatch)
+    cache = tmp_path / 'cache.fits'
+    t0 = _gaia_table()
+    t0.meta.update(CEN_RA=244.8, CEN_DEC=33.7, RADIUS=0.3)
+    t0.write(cache)
+    shifted = SkyCoord(244.8, 33.7 + 4.0 / 3600, unit='deg')   # 4" north
+    refcat.query_gaia_dr3(shifted, 0.3 * u.deg, cache_file=str(cache),
+                          cache_slack=30 * u.arcsec, verbose=False)
+    assert calls == []
+    refcat.query_gaia_dr3(shifted, 0.3 * u.deg, cache_file=str(cache),
+                          verbose=False)
+    assert len(calls) == 1

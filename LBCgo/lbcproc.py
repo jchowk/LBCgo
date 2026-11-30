@@ -29,11 +29,19 @@ from ccdproc.utils.slices import slice_from_string
 # Suppress some of the WCS warnings
 import warnings
 from astropy.utils.exceptions import AstropyWarning,AstropyUserWarning
+from .exceptions import LBCgoWarning
 
 
 
-warnings.filterwarnings('ignore', category=AstropyWarning, append=True)
-warnings.filterwarnings('ignore', category=AstropyUserWarning, append=True)
+def _install_warning_filters():
+    """Silence astropy's WCS/FITS chatter (AstropyWarning and
+    AstropyUserWarning). LBCgo's own warnings use `LBCgoWarning`, a plain
+    UserWarning, so they are not affected."""
+    warnings.filterwarnings('ignore', category=AstropyWarning, append=True)
+    warnings.filterwarnings('ignore', category=AstropyUserWarning, append=True)
+
+
+_install_warning_filters()
 
 
 # Holder: information useful for CR rejection
@@ -521,6 +529,18 @@ def _flat_level(data):
     return sigma_clipped_stats(box, sigma=3.0, maxiters=5)[0]
 
 
+def flat_is_mosaic_normalized(flat_file):
+    """True if the master flat was normalized across the mosaic
+    (``FLATNORM = 'MOSAIC'`` in its primary header, as `make_flatfield`
+    writes); False for older per-chip-normalized masters or unreadable
+    files."""
+    try:
+        hdr = fits.getheader(flat_file)
+    except (OSError, ValueError):
+        return False
+    return str(hdr.get('FLATNORM', '')).strip().upper() == 'MOSAIC'
+
+
 def make_flatfield(image_collection,
                    filter_name=None,
                    lbc_chips = True,
@@ -925,7 +945,7 @@ def go_flatfield(image_collection,
                 'dividing each chip by its own median, which leaves '
                 'chip-to-chip sensitivity differences uncorrected. Remake '
                 'it with make_flatfield.'.format(flat_filename),
-                AstropyUserWarning)
+                LBCgoWarning)
             norm_values = {chip: float(np.median(flatfield_chips[chip-1]))
                            for chip in lbc_chips}
 
@@ -1567,7 +1587,17 @@ def lbcgo(raw_directory='./raw/',
         # Check to see if flat exists; if so, skip making the flat (time
         # consuming)
         flatname = 'flat.'+filter+'.fits'
-        if not os.path.lexists(os.path.join(image_directory, flatname)):
+        flatpath = os.path.join(image_directory, flatname)
+        if os.path.lexists(flatpath) and not flat_is_mosaic_normalized(flatpath):
+            # A master from before mosaic-wide normalization: reusing it
+            # would bring back the chip-to-chip flux steps. Rebuild it.
+            warnings.warn('{0} is a per-chip-normalized master flat (no '
+                          'FLATNORM = MOSAIC); rebuilding it.'.format(flatpath),
+                          LBCgoWarning)
+            remake = True
+        else:
+            remake = not os.path.lexists(flatpath)
+        if remake:
             make_flatfield(ic1,verbose=verbose,
                            lbc_chips=lbc_chips,
                            raw_directory=raw_directory,

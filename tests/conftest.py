@@ -217,7 +217,7 @@ def ic_bias_only(raw_dir, three_bias_files):
 # Synthetic master flat helper
 # ---------------------------------------------------------------------------
 def write_master_flat(directory, filter_name='g-SLOAN', pixel_value=20000.0,
-                      n_chips=N_CHIPS, nx=NX_SCIENCE, ny=NY):
+                      n_chips=N_CHIPS, nx=NX_SCIENCE, ny=NY, flatnorm=None):
     """Write a ready-to-use master flat FITS file (no overscan region).
 
     Simulates the output of make_flatfield() with uniform, well-defined data.
@@ -229,6 +229,8 @@ def write_master_flat(directory, filter_name='g-SLOAN', pixel_value=20000.0,
     primary_hdr['FILTER']   = filter_name
     primary_hdr['IMAGETYP'] = 'flat'
     primary_hdr['NCOMBINE'] = 3
+    if flatnorm is not None:          # 'MOSAIC' as make_flatfield writes now
+        primary_hdr['FLATNORM'] = flatnorm
     primary_hdu = fits.PrimaryHDU(header=primary_hdr)
     hdul = fits.HDUList([primary_hdu])
 

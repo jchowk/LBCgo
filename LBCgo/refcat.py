@@ -27,10 +27,11 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
-from astropy.utils.exceptions import AstropyUserWarning
+from .exceptions import LBCgoWarning
 from astropy.wcs import WCS
 
-__all__ = ['GAIA_EPOCH', 'footprint_from_chips', 'query_gaia_dr3',
+__all__ = ['GAIA_EPOCH', 'footprint_from_chips', 'cache_covers',
+           'query_gaia_dr3',
            'select_reference_stars', 'propagate_to_epoch',
            'mean_field_epoch', 'write_scamp_refcat', 'build_scamp_refcat']
 
@@ -107,20 +108,44 @@ def _query_service(service, center, radius):
     return Table(result.to_table(), masked=True)
 
 
+def cache_covers(meta, center, radius):
+    """True if the cone recorded in a cached catalog's `meta` (``CEN_RA``,
+    ``CEN_DEC``, ``RADIUS`` in deg) contains the cone (`center`, `radius`).
+    False if the cone is not recorded."""
+    try:
+        c0 = SkyCoord(float(meta['CEN_RA']), float(meta['CEN_DEC']),
+                      unit='deg')
+        r0 = float(meta['RADIUS'])
+    except (KeyError, TypeError, ValueError):
+        return False
+    need = center.separation(c0).deg + u.Quantity(radius, u.deg).value
+    return need <= r0 + 1e-9
+
+
 def query_gaia_dr3(center, radius, cache_file=None, services=GAIA_SERVICES,
-                   verbose=True):
+                   cache_slack=0.0 * u.deg, verbose=True):
     """Gaia DR3 sources within `radius` of `center` (ADQL cone).
 
     Tries each of `services` in turn ('ESA' = the ESA Gaia archive, then the
     TAP mirrors in `GAIA_TAP_MIRRORS`) and uses the first that answers;
     the service is recorded as ``SERVICE`` in the table meta. If
-    `cache_file` exists it is read instead of querying; otherwise the result
-    is written to it.
+    `cache_file` exists and its cone (``CEN_RA``, ``CEN_DEC``, ``RADIUS``
+    in its meta) contains the requested one, it is read instead of
+    querying; otherwise (no cache, a cache for a smaller or different area,
+    or one without the cone recorded) the query is run and the result
+    written to `cache_file`. `cache_slack` shrinks the cone that the cache
+    must contain (e.g. part of a safety margin already added to `radius`).
     """
     if cache_file is not None and os.path.exists(cache_file):
+        cached = Table.read(cache_file)
+        if cache_covers(cached.meta, center,
+                        u.Quantity(radius, u.deg) - u.Quantity(cache_slack, u.deg)):
+            if verbose:
+                print('Reading cached Gaia DR3 catalog {0}'.format(cache_file))
+            return cached
         if verbose:
-            print('Reading cached Gaia DR3 catalog {0}'.format(cache_file))
-        return Table.read(cache_file)
+            print('Cached Gaia DR3 catalog {0} does not cover this field; '
+                  'querying again'.format(cache_file))
 
     rad = u.Quantity(radius, u.deg).value
     errors = []
@@ -316,7 +341,12 @@ def build_scamp_refcat(chip_files, directory, basename='refcat_gaiadr3',
     """
     center, radius = footprint_from_chips(chip_files, margin=margin)
     cache = os.path.join(directory, basename + '.fits')
-    table = query_gaia_dr3(center, radius, cache_file=cache, verbose=verbose)
+    # Reuse a cached catalog if it covers the chips with at least half the
+    # safety margin (a re-run with one exposure fewer shifts the cone by a
+    # few arcsec but needs no new stars).
+    table = query_gaia_dr3(center, radius, cache_file=cache,
+                           cache_slack=0.5 * u.Quantity(margin, u.deg),
+                           verbose=verbose)
     refs = select_reference_stars(table, ruwe_max=ruwe_max,
                                   gmag_range=gmag_range)
     if verbose:
@@ -332,7 +362,7 @@ def build_scamp_refcat(chip_files, directory, basename='refcat_gaiadr3',
             warnings.warn('Missing or implausible MJD-OBS in the chips: '
                           'reference positions left at J{0:.1f} (no '
                           'proper-motion propagation).'.format(GAIA_EPOCH),
-                          AstropyUserWarning)
+                          LBCgoWarning)
         elif verbose:
             pm = np.hypot(np.asarray(refs['pmra'], float),
                           np.asarray(refs['pmdec'], float))

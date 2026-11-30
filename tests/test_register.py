@@ -866,9 +866,9 @@ def test_joint_scamp_valid_epoch_keeps_fields_average(tmp_path):
 def test_joint_scamp_bad_epoch_disables_propagation(tmp_path, mjd_obs):
     """Missing, zero (SCAMP's epoch 0.0), pre-LBC or future MJD-OBS: warn
     and use ASTREFEPOCH_TYPE ORIGINAL (no proper-motion propagation)."""
-    from astropy.utils.exceptions import AstropyUserWarning
+    from LBCgo.exceptions import LBCgoWarning
     files = _joint_setup(tmp_path, n_exp=2, mjd_obs=mjd_obs)
-    with pytest.warns(AstropyUserWarning, match='implausible MJD-OBS'):
+    with pytest.warns(LBCgoWarning, match='implausible MJD-OBS'):
         assert _scamp_epoch_type(files) == {'ORIGINAL'}
 
 

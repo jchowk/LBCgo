@@ -387,16 +387,18 @@ def test_swarp_coadd_places_stars(tmp_path):
 @pytest.mark.filterwarnings('ignore:Removed redundant SIP')
 def test_register_recovers_true_wcs(tmp_path):
     """go_register on chips 1, 2 and the rotated chip 4, whose header WCS
-    is off by a few arcsec: the SCAMP solution puts every star within 0.07"
-    of its true position (rms < 0.02" per chip), chip 4 keeps its 90 deg
+    is off by a few arcsec: the SCAMP solution puts every star within 0.15"
+    of its true position (rms < 0.05" per chip), chip 4 keeps its 90 deg
     rotation, the QA table flags nothing, and the mosaic has the stars
-    where they are.
+    within 0.15" of where they are.
 
-    Measured with the LOOSE schedule (4 iterations): rms 0.013-0.018" on
-    chips 1-2 and 0.003" on chip 4, worst star 0.056", mosaic 0.054".
-    The old LOOSE -> FIX_FOCALPLANE schedule gives 0.020" / 0.085" on chip
-    1 here (it passed the earlier two-chip version, a perfectly rigid,
-    unrotated focal plane, but lost whole chips on real LBC data).
+    The bounds are there to catch a lost or runaway chip (arcsec errors),
+    not to pin the precision. Over fields seed = 1-8 with SCAMP 2.15:
+    LOOSE x4 gives per-chip rms 0.003-0.037", worst star <= 0.121",
+    mosaic <= 0.111"; the old LOOSE -> FIX_FOCALPLANE schedule gives rms
+    0.003-0.025", worst star <= 0.121", mosaic <= 0.069". The synthetic
+    focal plane is rigid and undistorted, which favors FIX_FOCALPLANE; on
+    real LBC data (J1619+3342 g/r/i) FIX_FOCALPLANE lost whole chips.
     """
     import LBCgo
     from LBCgo.lbcregister import go_register
@@ -440,8 +442,8 @@ def test_register_recovers_true_wcs(tmp_path):
         sel = _interior(x, y, 20)
         rs, ds = w.all_pix2world(x[sel], y[sel], 0)
         sep = _sky_sep_arcsec(rs, ds, ra[sel], dec[sel])
-        assert np.sqrt(np.mean(sep**2)) < 0.02, (e, c)
-        assert np.max(sep) < 0.07, (e, c)
+        assert np.sqrt(np.mean(sep**2)) < 0.05, (e, c)
+        assert np.max(sep) < 0.15, (e, c)
         if c == 4:
             # Still rotated by 90 deg: the CD matrix is off-diagonal
             assert abs(hdr['CD1_2']) > 100 * abs(hdr['CD1_1']), (e, c)
@@ -452,4 +454,4 @@ def test_register_recovers_true_wcs(tmp_path):
         fdir / f'{OBJECT}.g.mos.weight.fits', stars)
     assert sel.sum() >= 10
     cx, cy, _ = _measure(image, px, py)
-    assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.07
+    assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.15

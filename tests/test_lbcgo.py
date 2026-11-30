@@ -164,3 +164,36 @@ def test_lbcgo_bias_proc_subtracts_bias(raw_with_bias, work_dir):
     plain = fits.getdata(work_dir / 'plain' / name)
     biased = fits.getdata(work_dir / 'bias' / name)
     assert np.median(plain - biased) == pytest.approx(450.0, abs=10.0)
+
+
+def test_lbcgo_rebuilds_per_chip_normalized_flat(two_channel_raw, work_dir):
+    """An existing flat.<filter>.fits from before mosaic-wide normalization
+    (no FLATNORM) is rebuilt, with a visible LBCgoWarning, not reused."""
+    import warnings
+    from LBCgo.exceptions import LBCgoWarning
+    out = work_dir / 'out'
+    _run(two_channel_raw, out, lbcr=False)
+    flat = out / 'flat.g-SLOAN.fits'
+    with fits.open(flat, mode='update') as hdul:      # make it "legacy"
+        del hdul[0].header['FLATNORM']
+    # Second run in the same directory (fresh raw-derived products)
+    for p in (out / 'NGC891').rglob('*.fits'):
+        p.unlink()
+    from LBCgo.lbcproc import _install_warning_filters
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.resetwarnings()          # a user session's filters
+        _install_warning_filters()
+        _run(two_channel_raw, out, lbcr=False)
+    assert fits.getheader(flat)['FLATNORM'] == 'MOSAIC'
+    assert any(issubclass(w.category, LBCgoWarning) and
+               'rebuilding' in str(w.message) for w in caught)
+
+
+def test_flat_is_mosaic_normalized(tmp_path):
+    from LBCgo.lbcproc import flat_is_mosaic_normalized
+    f = tmp_path / 'flat.fits'
+    fits.PrimaryHDU().writeto(f)
+    assert not flat_is_mosaic_normalized(f)
+    fits.setval(f, 'FLATNORM', value='MOSAIC')
+    assert flat_is_mosaic_normalized(f)
+    assert not flat_is_mosaic_normalized(tmp_path / 'missing.fits')

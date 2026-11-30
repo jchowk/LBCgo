@@ -15,7 +15,7 @@ import re
 import tempfile
 import warnings
 from astropy.time import Time
-from astropy.utils.exceptions import AstropyUserWarning
+from .exceptions import LBCgoWarning
 from . import masks as lbcmasks
 
 
@@ -905,7 +905,7 @@ def go_scamp_joint(chip_files,
             'not propagating reference proper motions '
             '(ASTREFEPOCH_TYPE ORIGINAL instead of {2}).'.format(
                 len(bad_epochs), os.path.basename(bad_epochs[0]),
-                astref_epoch), AstropyUserWarning)
+                astref_epoch), LBCgoWarning)
         astref_epoch = 'ORIGINAL'
 
     # One merged catalog per exposure
@@ -1012,7 +1012,7 @@ def go_scamp_joint(chip_files,
                 os.path.join(workdir, os.path.basename(refcat_file))))
         except Exception as err:   # QA must not abort a registration
             warnings.warn('Per-chip astrometric QA skipped: {0}: {1}'.format(
-                type(err).__name__, err), AstropyUserWarning)
+                type(err).__name__, err), LBCgoWarning)
     nbad = int(np.sum(qa['bad']))
     if nbad:
         print("WARNING: {0} chip astrometric solution(s) flagged; see "

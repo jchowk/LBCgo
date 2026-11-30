@@ -460,7 +460,7 @@ def test_go_flat_weights_use_applied_flat(work_dir, raw_dir):
 def test_go_flat_legacy_flat_warns_and_normalizes_per_chip(overscan_files):
     """A master flat without FLATNORM = MOSAIC (made before the fix) is
     still usable, with a warning, using the old per-chip normalization."""
-    from astropy.utils.exceptions import AstropyUserWarning
+    from LBCgo.exceptions import LBCgoWarning
     from LBCgo.lbcproc import go_flatfield
 
     over_dir = str(Path(overscan_files[0]).parent) + '/'
@@ -468,10 +468,45 @@ def test_go_flat_legacy_flat_warns_and_normalizes_per_chip(overscan_files):
     ic_over = ImageFileCollection(over_dir, keywords=LBC_KEYWORDS,
                                   filenames=[Path(f).name
                                              for f in overscan_files])
-    with pytest.warns(AstropyUserWarning, match='not mosaic-normalized'):
+    with pytest.warns(LBCgoWarning, match='not mosaic-normalized'):
         flat_files = go_flatfield(ic_over, flat_directory=over_dir,
                                   image_directory=over_dir,
                                   input_directory=over_dir,
                                   cosmiccorrect=False, verbose=False,
                                   return_files=True)
     assert flat_files
+
+
+# ---------------------------------------------------------------------------
+# LBCgo's warnings must survive lbcproc's import-time warning filters
+# (lbcproc ignores every AstropyUserWarning). pytest.warns resets the
+# filters, so these use warnings.catch_warnings, which keeps them.
+# ---------------------------------------------------------------------------
+
+def test_legacy_flat_warning_visible_under_lbcproc_filters(overscan_files):
+    import warnings
+    from astropy.utils.exceptions import AstropyUserWarning
+    from LBCgo.exceptions import LBCgoWarning
+    from LBCgo.lbcproc import go_flatfield       # installs its filters
+
+    over_dir = str(Path(overscan_files[0]).parent) + '/'
+    write_master_flat(over_dir, filter_name='g-SLOAN')   # no FLATNORM
+    ic_over = ImageFileCollection(over_dir, keywords=LBC_KEYWORDS,
+                                  filenames=[Path(f).name
+                                             for f in overscan_files])
+    from LBCgo.lbcproc import _install_warning_filters
+    with warnings.catch_warnings(record=True) as caught:
+        # Exactly the filters of a user session: Python's defaults (none
+        # match these classes) plus lbcproc's. An AstropyUserWarning is
+        # dropped...
+        warnings.resetwarnings()
+        _install_warning_filters()
+        warnings.warn('astropy chatter', AstropyUserWarning)
+        go_flatfield(ic_over, flat_directory=over_dir,
+                     image_directory=over_dir, input_directory=over_dir,
+                     cosmiccorrect=False, verbose=False)
+    assert not any(issubclass(w.category, AstropyUserWarning)
+                   for w in caught)
+    # ...but LBCgo's own warning gets through
+    assert any(issubclass(w.category, LBCgoWarning) and
+               'not mosaic-normalized' in str(w.message) for w in caught)

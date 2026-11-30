@@ -225,7 +225,7 @@ def test_lbcgo_writes_only_to_image_directory(cwd_dir, out_dir, raw_dir,
     """
     import LBCgo.lbcproc as lbcproc
 
-    write_master_flat(out_dir, filter_name='g-SLOAN')
+    write_master_flat(out_dir, filter_name='g-SLOAN', flatnorm='MOSAIC')
 
     def fail(*args, **kwargs):
         raise AssertionError('make_flatfield should not be called')
@@ -271,7 +271,7 @@ def test_lbcgo_sidecars_follow_images(cwd_dir, out_dir, raw_dir,
     fielding, weight) sidecar beside it, under image_directory."""
     import LBCgo.lbcproc as lbcproc
 
-    write_master_flat(out_dir, filter_name='g-SLOAN')
+    write_master_flat(out_dir, filter_name='g-SLOAN', flatnorm='MOSAIC')
 
     def fail(*args, **kwargs):
         raise AssertionError('make_flatfield should not be called')
