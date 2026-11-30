@@ -397,11 +397,20 @@ def test_register_recovers_true_wcs(tmp_path):
         rs, ds = w.all_pix2world(x[sel], y[sel], 0)
         sep = _sky_sep_arcsec(rs, ds, ra[sel], dec[sel])
         assert np.sqrt(np.mean(sep**2)) < 0.02, (e, c)
-        assert np.max(sep) < 0.05, (e, c)
+        # Worst star 0.08" (was 0.05"). With MOSAIC_TYPE LOOSE in every
+        # iteration the per-chip rms here is 0.016-0.018" and the worst
+        # interior star 0.038-0.072". FIX_FOCALPLANE does better on this
+        # synthetic focal plane (two chips, perfectly rigid, none rotated:
+        # rms 0.008-0.010"), but on real LBC data (J1619+3342 g/r/i,
+        # 2013+2014) it lost whole chips (0-3 Gaia matches; others at
+        # 0.26-0.47") while LOOSE gave 0.02-0.09" on every chip. See
+        # scamp_iteration_settings.
+        assert np.max(sep) < 0.08, (e, c)
 
     image, _, px, py, sel = _mosaic_stars(
-        tmp_path / f'{OBJECT}.g.mos.fits',
-        tmp_path / f'{OBJECT}.g.mos.weight.fits', stars)
+        fdir / f'{OBJECT}.g.mos.fits',          # mosaics go next to the inputs
+        fdir / f'{OBJECT}.g.mos.weight.fits', stars)
     assert sel.sum() >= 10
     cx, cy, _ = _measure(image, px, py)
-    assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.03
+    # 0.08" (was 0.03"): measured 0.056" with the LOOSE schedule (see above)
+    assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.08

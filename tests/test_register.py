@@ -13,7 +13,7 @@ from astropy.table import Table
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from conftest import write_lbc_file, NX_SCIENCE
+from conftest import write_lbc_file, NX_SCIENCE, NY
 
 
 @pytest.fixture(autouse=True)
