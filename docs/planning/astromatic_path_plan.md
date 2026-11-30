@@ -164,7 +164,11 @@ SCAMP 2.15.0 (conda-forge); the 2.14.1 binary in `/usr/local/bin` is broken
 ### 2.5 SWarp
 Implemented in `go_swarp` (`go_register(swarp_args=dict(...))` forwards
 overrides); the packaged `swarp.lbc.conf` defaults were changed to match.
-- [x] Background: `go_swarp(subtract_back=True, back_size=1024)` by default
+- [x] Background: `go_swarp(subtract_back=True, back_size=512)` by default
+      (was 1024 until 2026-11-30: on J1619+3342 i-band 1024 left
+      flat-field residuals of ~0.5% of sky with steps at chip edges; 512
+      tiles the chips, removes 1/3 of that, and keeps >= 95% of the light
+      of disks with h <= 5"; see the J1619 testbed log, item 16)
       (standalone use, since `register/sky.py` (§5) does not exist yet);
       `subtract_back=False` gives `-SUBTRACT_BACK N` for use once the sky is
       removed upstream or for extended targets.
@@ -398,7 +402,7 @@ Wiring into the astromatic path:
 - SWarp on the sky-subtracted chips with `subtract_back=False`.
 - The ellipse: user-supplied first (works offline); HyperLEDA D25 × 2 as a
   cached network lookup.
-- Default (non-extended) mode keeps SWarp's 1024-px background; whether
+- Default (non-extended) mode keeps SWarp's 512-px background; whether
   `sky.py`'s default per-chip model should replace it is decided from the
   harness numbers (V3).
 

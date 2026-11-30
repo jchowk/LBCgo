@@ -1034,7 +1034,7 @@ def go_swarp(inputfiles,
              use_weight = True,
              use_fscale = True,
              subtract_back = True,
-             back_size = 1024,
+             back_size = 512,
              verbose = True):
     """Resample and co-add chip images using SWarp.
 
@@ -1080,8 +1080,13 @@ def go_swarp(inputfiles,
         subtracted or for extended targets. Default: True
     back_size : int, optional
         SWarp ``BACK_SIZE`` (pixels) when ``subtract_back`` is True. The
-        default (1024) is much larger than the config-file value (128) so
-        galaxy light on arcminute scales is preserved. Default: 1024
+        default, 512 (115"), tiles the 2048 x 4608 LBC chips exactly. On
+        J1619+3342 i-band (testbed item 16) it kept >= 95% of the flux of
+        injected exponential disks with scale length <= 5" (within 3 h) and
+        left 2/3 of the large-scale sky residual of 1024. Use 1024 (or a
+        masked sky model and ``subtract_back=False``) for very extended
+        targets: 1024 kept 63% of an h = 40" disk within 1 h, 512 only 21%.
+        Default: 512
     verbose : bool, optional
         Print the SWarp command and progress. Default: True
 
@@ -1125,6 +1130,11 @@ def go_swarp(inputfiles,
             print("Using default SWARP configuration file: {0}".format(configfile))
 
 
+    # A fixed input order: SWarp's output in saturated pixels (bleed trails,
+    # saturated cores) depends on it, so the same inputs should always give
+    # the same mosaic, whatever order the caller listed them in.
+    inputfiles = sorted(inputfiles)
+
     # Gather some information about the input files
     keywds = ['object', 'filter', 'exptime', 'imagetyp', 'propid', 'lbcobnam',
                   'airmass', 'HA', 'objra', 'objdec']
@@ -1157,7 +1167,10 @@ def go_swarp(inputfiles,
             os.path.dirname(os.path.abspath(inputfiles[0])), output_filename)
 
     # Rename the weight image
-    weight_filename = output_filename.replace('.mos.fits','.mos.weight.fits')
+    # <name>.fits -> <name>.weight.fits for any name (the old
+    # replace('.mos.fits', ...) returned the image name itself, so SWarp
+    # wrote the weight map over the image, when the name lacked '.mos.fits')
+    weight_filename = os.path.splitext(output_filename)[0] + '.weight.fits'
 
     # Weight maps: SWarp finds them by suffix (<base>.weight.fits) and fails
     # if only some exist, so use them only when all inputs have one.
