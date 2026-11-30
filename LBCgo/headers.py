@@ -13,6 +13,8 @@ and ``HDUList.writeto`` refuses to write a header that still holds it.
 - `clean_header` drops unparsable cards from a header before it is copied
   into an output file, and records what it dropped in HISTORY.
 - `read_primary_header` is ``fits.getheader`` followed by `clean_header`.
+- `add_standard_obs_keywords` copies LBC's ``MJD_OBS``/``DATE_OBS`` to the
+  FITS-standard ``MJD-OBS``/``DATE-OBS`` that SExtractor and SCAMP read.
 """
 
 import os
@@ -25,7 +27,31 @@ from astropy.io.fits.verify import VerifyError, VerifyWarning
 from astropy.table import MaskedColumn, Table
 
 __all__ = ['HeaderCollection', 'clean_header', 'read_primary_header',
-           'header_values']
+           'header_values', 'add_standard_obs_keywords']
+
+# LBC writes the observation time with underscores; SCAMP and SExtractor
+# read only the FITS-standard names (otherwise SCAMP's epoch is 0.0).
+_OBS_KEYWORDS = (('MJD-OBS', 'MJD_OBS'), ('DATE-OBS', 'DATE_OBS'))
+
+
+def add_standard_obs_keywords(header, fallback=None):
+    """Write ``MJD-OBS``/``DATE-OBS`` into `header` from LBC's
+    ``MJD_OBS``/``DATE_OBS`` if the standard keywords are absent.
+
+    The LBC value is taken from `header` or, failing that, from `fallback`
+    (e.g. the primary header). Existing standard keywords are left alone.
+    Returns the list of keywords added.
+    """
+    added = []
+    for standard, lbc in _OBS_KEYWORDS:
+        if standard in header:
+            continue
+        for source in (header, fallback):
+            if source is not None and lbc in source:
+                header[standard] = (source[lbc], 'Copied from {0}'.format(lbc))
+                added.append(standard)
+                break
+    return added
 
 
 def _usable_card(card):

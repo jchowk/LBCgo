@@ -13,6 +13,9 @@ dependencies = [
     "scipy>=1.13",
     "astropy>=6.1.4",
     "ccdproc>=2.5.0,<3.0.0",
+    # Gaia DR3 reference catalogs (LBCgo.refcat): SCAMP's VizieR client no
+    # longer works.
+    "astroquery>=0.4.7",
     # Not imported by LBCgo; reaches it via ccdproc (reproject,
     # scikit-image). Floor clears a security advisory (patched in 13.0.0).
     "pillow>=13.0.0"

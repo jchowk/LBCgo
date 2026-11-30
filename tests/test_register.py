@@ -8,11 +8,23 @@ shutil.which is mocked to control binary-presence checks.
 
 import pytest
 import numpy as np
+from astropy.io import fits
 from astropy.table import Table
 from pathlib import Path
 from unittest.mock import patch, MagicMock, call
 
 from conftest import write_lbc_file, NX_SCIENCE, NY
+
+
+@pytest.fixture(autouse=True)
+def no_gaia_query(monkeypatch):
+    """Never query the Gaia archive in these tests: go_scamp_joint's local
+    reference catalog is replaced by a stub file in the catalog directory."""
+    def fake_build(chip_files, directory, **kw):
+        path = Path(directory) / 'refcat_gaiadr3.ldac'
+        path.write_bytes(b'stub')
+        return str(path)
+    monkeypatch.setattr('LBCgo.refcat.build_scamp_refcat', fake_build)
 
 
 # ---------------------------------------------------------------------------
@@ -578,15 +590,20 @@ def test_qa_flags_missing_reference_match(tmp_path, monkeypatch):
     assert all(qa['reason'] == 'no_ref_match')
 
 
-def _joint_setup(tmp_path, n_exp=2, chips=(1, 2)):
+def _joint_setup(tmp_path, n_exp=2, chips=(1, 2), mjd_obs=59945.25):
+    """Chip images + catalogs for go_scamp_joint. `mjd_obs` goes into
+    every chip's primary header as MJD-OBS (None: leave it out)."""
     from conftest import write_lbc_file
     files = []
     for k in range(n_exp):
         for chip in chips:
             name = f'lbcb.20230101.00000{k}_{chip}.fits'
-            write_lbc_file(tmp_path, name, imagetyp='object',
-                           filter_name='g-SLOAN', object_name='X',
-                           nx=NX_SCIENCE)
+            path = write_lbc_file(tmp_path, name, imagetyp='object',
+                                  filter_name='g-SLOAN', object_name='X',
+                                  nx=NX_SCIENCE)
+            if mjd_obs is not None:
+                with fits.open(path, mode='update') as hdul:
+                    hdul[0].header['MJD-OBS'] = mjd_obs
             _write_ldac(tmp_path / name.replace('.fits', '.cat'), 4, chip)
             files.append(str(tmp_path / name))
     return files
@@ -805,3 +822,92 @@ def test_register_forwards_swarp_args(tmp_path):
                     do_scamp=False, swarp_args=dict(combine_type='MEDIAN'),
                     verbose=False)
     assert gs.call_args[1]['combine_type'] == 'MEDIAN'
+
+
+# ---------------------------------------------------------------------------
+# Epoch guard: no proper-motion propagation to a missing/bogus epoch (A5)
+# ---------------------------------------------------------------------------
+
+def _scamp_epoch_type(files):
+    """Run go_scamp_joint with SCAMP mocked; return ASTREFEPOCH_TYPE used."""
+    from LBCgo.lbcregister import go_scamp_joint
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            head = cat.replace('.cat', '.head')
+            (Path(kw['cwd']) / head).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        go_scamp_joint(files, num_iterations=2, verbose=False, qa_file=None)
+    return {_opt(c[0][0], '-ASTREFEPOCH_TYPE') for c in mp.call_args_list}
+
+
+def test_joint_scamp_valid_epoch_keeps_fields_average(tmp_path):
+    files = _joint_setup(tmp_path, n_exp=2, mjd_obs=56449.39)
+    assert _scamp_epoch_type(files) == {'FIELDS_AVERAGE'}
+
+
+@pytest.mark.parametrize('mjd_obs', [None, 0.0, -678941.0, 99999.0])
+def test_joint_scamp_bad_epoch_disables_propagation(tmp_path, mjd_obs):
+    """Missing, zero (SCAMP's epoch 0.0), pre-LBC or future MJD-OBS: warn
+    and use ASTREFEPOCH_TYPE ORIGINAL (no proper-motion propagation)."""
+    from astropy.utils.exceptions import AstropyUserWarning
+    files = _joint_setup(tmp_path, n_exp=2, mjd_obs=mjd_obs)
+    with pytest.warns(AstropyUserWarning, match='implausible MJD-OBS'):
+        assert _scamp_epoch_type(files) == {'ORIGINAL'}
+
+
+def test_check_field_epochs_flags_only_bad_chips(tmp_path):
+    from LBCgo.lbcregister import check_field_epochs
+    files = _joint_setup(tmp_path, n_exp=1, mjd_obs=56837.32)
+    with fits.open(files[1], mode='update') as hdul:
+        hdul[0].header['MJD-OBS'] = 0.0
+    assert check_field_epochs(files) == [files[1]]
+
+
+def test_joint_scamp_uses_local_gaia_file(tmp_path):
+    """GAIA-DR3 goes to SCAMP as a local file (VizieR's viz-bin is gone)."""
+    from LBCgo.lbcregister import go_scamp_joint
+    files = _joint_setup(tmp_path, n_exp=1)
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            (Path(kw['cwd']) / cat.replace('.cat', '.head')).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        go_scamp_joint(files, num_iterations=2, verbose=False, qa_file=None)
+    for c in mp.call_args_list:
+        cmd = c[0][0]
+        assert _opt(cmd, '-ASTREF_CATALOG') == 'FILE'
+        assert _opt(cmd, '-ASTREFCAT_NAME') == 'refcat_gaiadr3.ldac'
+
+
+def test_joint_scamp_server_catalog_when_local_refcat_off(tmp_path):
+    from LBCgo.lbcregister import go_scamp_joint
+    files = _joint_setup(tmp_path, n_exp=1)
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            (Path(kw['cwd']) / cat.replace('.cat', '.head')).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        go_scamp_joint(files, num_iterations=2, verbose=False, qa_file=None,
+                       local_refcat=False)
+    cmd = mp.call_args_list[0][0][0]
+    assert _opt(cmd, '-ASTREF_CATALOG') == 'GAIA-DR3'
+    assert '-ASTREFCAT_NAME' not in cmd

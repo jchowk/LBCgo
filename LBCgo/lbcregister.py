@@ -11,6 +11,9 @@ from astropy.table import Table
 import LBCgo
 import re
 import tempfile
+import warnings
+from astropy.time import Time
+from astropy.utils.exceptions import AstropyUserWarning
 from . import masks as lbcmasks
 
 
@@ -632,11 +635,53 @@ def scamp_qa_table(xmlfile, groups, max_ref_rms=0.2, min_xy_contrast=2.0,
     return qa
 
 
+# Plausible observation epochs for LBC data (MJD): from 2005.0 (before LBC
+# science operations began) to one day from now. Anything else means the
+# epoch keyword is missing or wrong, and propagating Gaia proper motions to
+# it would move stars far from their observed positions.
+LBC_MIN_MJD = 53371.0
+
+
+def field_epochs(chip_files):
+    """``{chip file: MJD-OBS or None}`` from the chip image headers.
+
+    Looks in the image extension (1) first, then the primary header.
+    """
+    epochs = {}
+    for fl in chip_files:
+        mjd = None
+        with fits.open(fl) as hdul:
+            for hdu in hdul[1:2] + hdul[0:1]:
+                if 'MJD-OBS' in hdu.header:
+                    try:
+                        mjd = float(hdu.header['MJD-OBS'])
+                    except (TypeError, ValueError):
+                        mjd = None
+                    break
+        epochs[fl] = mjd
+    return epochs
+
+
+def check_field_epochs(chip_files, max_mjd=None):
+    """Return the chip files whose ``MJD-OBS`` is missing or implausible.
+
+    Plausible means ``LBC_MIN_MJD <= MJD-OBS <= max_mjd`` (default: now + 1
+    day).
+    """
+    if max_mjd is None:
+        max_mjd = Time.now().mjd + 1.0
+    return [fl for fl, mjd in field_epochs(chip_files).items()
+            if mjd is None or not np.isfinite(mjd)
+            or not (LBC_MIN_MJD <= mjd <= max_mjd)]
+
+
 def go_scamp_joint(chip_files,
                    astrometric_catalog='GAIA-DR3',
                    num_iterations=3,
                    configfile=None,
                    astref_epoch='FIELDS_AVERAGE',
+                   local_refcat=True,
+                   refcat_file=None,
                    qa_file='astrometry_qa.ecsv',
                    max_ref_rms=0.2,
                    min_xy_contrast=2.0,
@@ -661,6 +706,16 @@ def go_scamp_joint(chip_files,
         Iterations with tightening tolerances (minimum 2). Default: 3
     configfile : str or None, optional
         SCAMP configuration; None uses ``scamp.lbc.conf``.
+    local_refcat : bool, optional
+        For ``astrometric_catalog='GAIA-DR3'``, query Gaia DR3 from the ESA
+        archive (`LBCgo.refcat`; cached as ``refcat_gaiadr3.fits`` in the
+        filter directory) and give SCAMP the result as a local file
+        (``ASTREF_CATALOG FILE``). SCAMP's own VizieR client no longer works
+        (VizieR's ``/viz-bin/`` interface returns 404). False passes
+        `astrometric_catalog` straight to SCAMP. Default: True
+    refcat_file : str or None, optional
+        Ready-made FITS-LDAC reference catalog (`LBCgo.refcat` format) to use
+        instead; implies ``ASTREF_CATALOG FILE``. Default: None
     astref_epoch : {'FIELDS_AVERAGE', 'ORIGINAL', 'MANUAL'}, optional
         SCAMP ``ASTREFEPOCH_TYPE``: epoch to which reference-catalog proper
         motions are propagated. Default: ``'FIELDS_AVERAGE'``
@@ -691,6 +746,19 @@ def go_scamp_joint(chip_files,
     groups = group_chips_by_exposure(chip_files)
     workdir = os.path.dirname(os.path.abspath(next(iter(groups.values()))[0]))
 
+    # Proper motions are propagated to the field epochs; with a missing or
+    # bogus epoch (SCAMP then uses 0.0) that would wreck the matching, so
+    # fall back to the catalog's own epoch (no propagation) and say so.
+    bad_epochs = check_field_epochs(chip_files)
+    if bad_epochs and astref_epoch != 'ORIGINAL':
+        warnings.warn(
+            '{0} chip(s) have a missing or implausible MJD-OBS (e.g. {1}); '
+            'not propagating reference proper motions '
+            '(ASTREFEPOCH_TYPE ORIGINAL instead of {2}).'.format(
+                len(bad_epochs), os.path.basename(bad_epochs[0]),
+                astref_epoch), AstropyUserWarning)
+        astref_epoch = 'ORIGINAL'
+
     # One merged catalog per exposure
     exp_cats = {}
     for base, chips in groups.items():
@@ -712,6 +780,22 @@ def go_scamp_joint(chip_files,
         staged = os.path.join(stage.name, os.path.basename(configfile))
         shutil.copy(configfile, staged)
         configfile = staged
+    # Reference catalog: a local file (ESA Gaia archive query, or given)
+    # unless the caller asks SCAMP to query a server itself.
+    astref_args = ['-ASTREF_CATALOG', astrometric_catalog]
+    if refcat_file is None and local_refcat and \
+            astrometric_catalog.upper() == 'GAIA-DR3':
+        from .refcat import build_scamp_refcat
+        refcat_file = build_scamp_refcat(chip_files, workdir,
+                                         verbose=verbose)
+    if refcat_file is not None:
+        # SCAMP's option parser splits on spaces: use a name relative to the
+        # catalog directory, copying the file there if it lives elsewhere.
+        if os.path.dirname(os.path.abspath(refcat_file)) != workdir:
+            shutil.copy(refcat_file, workdir)
+        astref_args = ['-ASTREF_CATALOG', 'FILE',
+                       '-ASTREFCAT_NAME', os.path.basename(refcat_file)]
+
     xmlname = 'scamp.xml'
     rel_cats = [os.path.relpath(os.path.abspath(c), workdir)
                 for c in exp_cats.values()]
@@ -726,7 +810,7 @@ def go_scamp_joint(chip_files,
                     '-POSITION_MAXERR', it['position_maxerr'],
                     '-CROSSID_RADIUS', it['crossid_radius'],
                     '-AHEADER_SUFFIX', it['aheader_suffix'],
-                    '-ASTREF_CATALOG', astrometric_catalog,
+                    ] + astref_args + [
                     '-ASTREFEPOCH_TYPE', astref_epoch,
                     '-STABILITY_TYPE', 'INSTRUMENT',
                     '-ASTRINSTRU_KEY', 'FILTER',

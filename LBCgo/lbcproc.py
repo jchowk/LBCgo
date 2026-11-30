@@ -21,7 +21,8 @@ from ccdproc import  ImageFileCollection,CCDData
 from .lbcregister import *
 from . import masks as lbcmasks
 from . import detector as lbcdetector
-from .headers import HeaderCollection, read_primary_header
+from .headers import (HeaderCollection, read_primary_header,
+                      add_standard_obs_keywords)
 from ccdproc.utils.slices import slice_from_string
 
 
@@ -1298,8 +1299,11 @@ def go_extractchips(filter_directories,
             # Read the CCDData version of this chip
             ccd = CCDData.read(filename, chip,
                                unit=None)
-            # Create the new HDU
-            output_hdu.append(ccd.to_hdu()[0])
+            # Create the new HDU, with the FITS-standard observation time
+            # that SExtractor/SCAMP need for the epoch (proper motions)
+            chip_hdu = ccd.to_hdu()[0]
+            add_standard_obs_keywords(chip_hdu.header, fallback=base_header)
+            output_hdu.append(chip_hdu)
 
             # Write the data
             output_hdu.writeto(output_filename, overwrite=True)
