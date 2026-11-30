@@ -31,7 +31,7 @@ pytest suite in `tests/` (synthetic 100x50-px LBC-style FITS built by `make_lbc_
 /opt/miniconda3/envs/lbcgo/bin/python -m pytest tests/test_detector.py -k <name>   # single test
 ```
 
-Give `PYTHONPATH` as an **absolute** path if you set it: `tests/test_calibration_example.py` runs `calibration/gain_rdnoise_example/run.py` in a subprocess from a temp dir. `tests/TEST_PLAN.md` is the plan. Tests of estimators use tolerances derived from the expected noise, checked over several seeds.
+`tests/test_astromatic_tools.py` runs the real SExtractor/SCAMP/SWarp on a synthetic star field (local reference catalog, no network); each test skips if its tool is missing, and the SCAMP one also needs a SCAMP that knows `ASTREFEPOCH_TYPE` (Ubuntu's 2.10 does not). Give `PYTHONPATH` as an **absolute** path if you set it: `tests/test_calibration_example.py` runs `calibration/gain_rdnoise_example/run.py` in a subprocess from a temp dir. `tests/TEST_PLAN.md` is the plan. Tests of estimators use tolerances derived from the expected noise, checked over several seeds.
 
 ## Pipeline Architecture
 
