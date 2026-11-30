@@ -315,29 +315,27 @@ def scamp_iteration_settings(iteration):
     """Return the SCAMP tolerances for a 0-based iteration number.
 
     Every iteration uses ``MOSAIC_TYPE LOOSE``. Iteration 0 reads ``.ahead``
-    files (or the image WCS); later ones read the previous ``.head`` as input
-    astrometry and tighten the match tolerances. ``FIX_FOCALPLANE`` was
-    dropped after real data (J1619+3342 LBCR i-band, 2013+2014, 6 exposures):
-    it raised the internal rms from ~0.03" to 0.3-0.7", and still degraded a
-    solution seeded by two ``LOOSE`` iterations (0.026"/0.032" -> 0.039"/
-    0.042"). The distortion is still shared per filter through
-    ``STABILITY_TYPE INSTRUMENT``.
+    files (or the image WCS) with wide tolerances; every later iteration
+    reads the previous ``.head`` and uses the same, tighter tolerances.
+
+    History (J1619+3342 LBC testbed, 2026-11-30):
+
+    - ``FIX_FOCALPLANE`` after the first pass raised the internal rms from
+      ~0.03" to 0.3-0.7" (LBCR i-band); it was dropped.
+    - Tightening further in iterations 3-4 (``POSITION_MAXERR`` 0.05' and
+      0.025', ``POSANGLE_MAXERR`` 1 deg, ``PIXSCALE_MAXERR`` 1.05,
+      ``CROSSID_RADIUS`` 2.5") sent LBCB chip 4 (rotated 90 deg on the sky)
+      to wrong pattern matches 20-380" away in g-SLOAN. Repeating
+      iteration 2's tolerances fixed it (chip 4 at 0.050" vs Gaia) and left
+      i and r unchanged or better.
     """
     if iteration == 0:
         return dict(mosaic_type='LOOSE', pixscale_maxerr='1.2',
                     position_maxerr='1', posangle_maxerr='5.0',
                     crossid_radius='7.5', aheader_suffix='.ahead')
-    if iteration == 1:
-        return dict(mosaic_type='LOOSE', pixscale_maxerr='1.1',
-                    position_maxerr='0.1', posangle_maxerr='3.0',
-                    crossid_radius='5.0', aheader_suffix='.head')
-    if iteration == 2:
-        return dict(mosaic_type='LOOSE', pixscale_maxerr='1.05',
-                    position_maxerr='0.05', posangle_maxerr='1.0',
-                    crossid_radius='5.0', aheader_suffix='.head')
-    return dict(mosaic_type='LOOSE', pixscale_maxerr='1.05',
-                position_maxerr='0.025', posangle_maxerr='1.0',
-                crossid_radius='2.5', aheader_suffix='.head')
+    return dict(mosaic_type='LOOSE', pixscale_maxerr='1.1',
+                position_maxerr='0.1', posangle_maxerr='3.0',
+                crossid_radius='5.0', aheader_suffix='.head')
 
 
 def go_scamp(inputfile,
@@ -659,6 +657,133 @@ def scamp_qa_table(xmlfile, groups, max_ref_rms=0.2, min_xy_contrast=2.0,
     return qa
 
 
+def wcs_from_head(chip_file, head_file=None):
+    """Astropy WCS of a chip image with a SCAMP ``.head`` applied.
+
+    The ``.head`` cards replace those of the image extension; with ``PV``
+    distortion terms the ``TAN`` projection becomes ``TPV`` (what SCAMP and
+    SWarp mean by TAN + PV).
+    """
+    from astropy.wcs import WCS, FITSFixedWarning
+    if head_file is None:
+        head_file = os.path.splitext(chip_file)[0] + '.head'
+    with fits.open(chip_file) as hdul:
+        hdr = (hdul[1] if len(hdul) > 1 else hdul[0]).header.copy()
+    has_cd = False
+    with open(head_file) as fh:
+        for line in fh:
+            key = line[:8].strip()
+            if key in ('', 'END', 'COMMENT', 'HISTORY') or line[8:10] != '= ':
+                continue
+            card = fits.Card.fromstring(line.rstrip('\n').ljust(80))
+            hdr[card.keyword] = card.value
+            has_cd |= card.keyword.startswith('CD')
+    if has_cd:
+        for key in [k for k in hdr if k.startswith(('PC1_', 'PC2_', 'CDELT'))]:
+            del hdr[key]
+    if any(k.startswith('PV') for k in hdr):
+        for key in ('CTYPE1', 'CTYPE2'):
+            hdr[key] = str(hdr[key]).replace('-TAN', '-TPV')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', FITSFixedWarning)
+        return WCS(hdr)
+
+
+def chip_astrometry_qa(chip_files, refcat_file, match_radius=0.5,
+                       max_magerr=0.05, min_match_frac=0.5,
+                       max_chip_rms=0.2):
+    """Check each chip's SCAMP solution against the reference catalog.
+
+    SCAMP's own statistics (``ASTIRMS``/``ASTRRMS`` in the ``.head``, the
+    XML ``Fields`` table) are per exposure or per instrument, so one chip
+    with a runaway solution does not show in them. Here each chip's
+    SExtractor catalog (``<base>_<chip>.cat``; ``FLAGS == 0``,
+    ``MAGERR_AUTO < max_magerr``) is projected through its ``.head``
+    (`wcs_from_head`) and matched to the reference stars (``X_WORLD``,
+    ``Y_WORLD`` of a FITS-LDAC reference catalog) within `match_radius`
+    arcsec.
+
+    Returns a Table with one row per chip: ``exposure``, ``chip``,
+    ``n_cat``, ``n_match``, ``match_rms`` and median offsets ``match_dra``,
+    ``match_ddec`` (arcsec; reference minus chip), and ``chip_bad`` /
+    ``chip_reason``: ``few_matches`` if ``n_match`` is below
+    `min_match_frac` x the median of the exposure's chips, ``match_rms`` if
+    the rms exceeds `max_chip_rms`.
+    """
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    ref = Table.read(refcat_file, hdu='LDAC_OBJECTS')
+    refpos = SkyCoord(ref['X_WORLD'], ref['Y_WORLD'], unit='deg')
+    rows = []
+    for chip_file in chip_files:
+        m = CHIP_FILE_RE.match(os.path.basename(chip_file))
+        cat = Table.read(os.path.splitext(chip_file)[0] + '.cat',
+                         hdu='LDAC_OBJECTS')
+        cat = cat[(cat['FLAGS'] == 0) & (cat['MAGERR_AUTO'] < max_magerr)]
+        n_match, rms, dra, ddec = 0, np.nan, np.nan, np.nan
+        if len(cat):
+            pos = wcs_from_head(chip_file).pixel_to_world(
+                np.asarray(cat['XWIN_IMAGE']) - 1,
+                np.asarray(cat['YWIN_IMAGE']) - 1)
+            idx, sep, _ = pos.match_to_catalog_sky(refpos)
+            ok = sep < match_radius * u.arcsec
+            n_match = int(ok.sum())
+            if n_match:
+                rms = float(np.sqrt(np.mean(sep[ok].arcsec ** 2)))
+                d_ra, d_dec = pos[ok].spherical_offsets_to(refpos[idx[ok]])
+                dra = float(np.median(d_ra.to_value(u.arcsec)))
+                ddec = float(np.median(d_dec.to_value(u.arcsec)))
+        rows.append((m.group('base') if m else os.path.basename(chip_file),
+                     int(m.group('chip')) if m else -1, len(cat), n_match,
+                     rms, dra, ddec))
+    qa = Table(rows=rows, names=['exposure', 'chip', 'n_cat', 'n_match',
+                                 'match_rms', 'match_dra', 'match_ddec'],
+               dtype=[str, int, int, int, float, float, float])
+    qa['exposure'] = [os.path.basename(e) for e in qa['exposure']]
+    for col in ('match_rms', 'match_dra', 'match_ddec'):
+        qa[col].unit = 'arcsec'
+    bad, reasons = [], []
+    for row in qa:
+        same = qa['exposure'] == row['exposure']
+        why = []
+        if row['n_match'] < min_match_frac * np.median(qa['n_match'][same]):
+            why.append('few_matches')
+        if not row['match_rms'] <= max_chip_rms:
+            why.append('match_rms')
+        bad.append(bool(why))
+        reasons.append(','.join(why))
+    qa['chip_bad'] = bad
+    qa['chip_reason'] = reasons
+    qa.meta.update(match_radius=match_radius, min_match_frac=min_match_frac,
+                   max_chip_rms=max_chip_rms)
+    return qa
+
+
+def merge_chip_qa(qa, chip_qa):
+    """Add the `chip_astrometry_qa` columns to the SCAMP QA table and fold
+    its flags into ``bad``/``reason``."""
+    key = {(r['exposure'], int(r['chip'])): r for r in chip_qa}
+    for col in ('n_match', 'match_rms', 'match_dra', 'match_ddec'):
+        qa[col] = [key[(e, int(c))][col] if (e, int(c)) in key else
+                   (0 if col == 'n_match' else np.nan)
+                   for e, c in zip(qa['exposure'], qa['chip'])]
+        if col != 'n_match':
+            qa[col].unit = 'arcsec'
+    reasons = [str(r) for r in qa['reason'].filled('')] \
+        if hasattr(qa['reason'], 'filled') else [str(r) for r in qa['reason']]
+    bad = list(qa['bad'])
+    for i, (e, c) in enumerate(zip(qa['exposure'], qa['chip'])):
+        r = key.get((e, int(c)))
+        if r is not None and r['chip_bad']:
+            bad[i] = True
+            reasons[i] = ','.join([x for x in (reasons[i], r['chip_reason'])
+                                   if x])
+    qa['bad'] = bad
+    qa['reason'] = reasons
+    qa.meta.update({'chip_' + k: v for k, v in chip_qa.meta.items()})
+    return qa
+
+
 # Plausible observation epochs for LBC data (MJD): from 2005.0 (before LBC
 # science operations began) to one day from now. Anything else means the
 # epoch keyword is missing or wrong, and propagating Gaia proper motions to
@@ -878,6 +1003,16 @@ def go_scamp_joint(chip_files,
                            refcat_service=rhdr.get('REFSERV'))
         except OSError:
             qa.meta.update(refcat_file=os.path.basename(refcat_file))
+    # Per-chip check against the reference stars (SCAMP's statistics are
+    # per exposure; a single runaway chip does not show in them)
+    if refcat_file is not None:
+        try:
+            qa = merge_chip_qa(qa, chip_astrometry_qa(
+                [c for chips in groups.values() for c in chips],
+                os.path.join(workdir, os.path.basename(refcat_file))))
+        except Exception as err:   # QA must not abort a registration
+            warnings.warn('Per-chip astrometric QA skipped: {0}: {1}'.format(
+                type(err).__name__, err), AstropyUserWarning)
     nbad = int(np.sum(qa['bad']))
     if nbad:
         print("WARNING: {0} chip astrometric solution(s) flagged; see "
@@ -1336,7 +1471,12 @@ def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
             h['ASTRRMS2'] = (float(np.nanmedian(qa['ref_rms_y'])),
                              '[arcsec] median SCAMP rms vs ref., axis 2')
             h['ASTRNBAD'] = (int(np.sum(qa['bad'])),
-                             'Chip solutions flagged by SCAMP QA')
+                             'Chip solutions flagged by SCAMP/chip QA')
+            if 'match_rms' in qa.colnames and np.any(np.isfinite(qa['match_rms'])):
+                h['ASTCHRMS'] = (float(np.nanmax(qa['match_rms'])),
+                                 '[arcsec] worst per-chip rms vs ref. stars')
+                h['ASTCHMIN'] = (int(np.min(qa['n_match'])),
+                                 'Fewest ref. stars matched on a chip')
             for key, meta, comment in [
                     ('ASTREFCT', 'astref_catalog', 'Astrometric reference'),
                     ('ASTREFEP', 'refcat_epoch', '[yr] epoch of ref. positions'),

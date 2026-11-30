@@ -1071,3 +1071,131 @@ def test_find_tool_ignores_non_executable_env_file(tmp_path, monkeypatch):
     monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: str(env_bin))
     with patch('shutil.which', return_value=None):
         assert find_astromatic_tool('scamp') is None
+
+
+# ---------------------------------------------------------------------------
+# SCAMP iteration schedule and per-chip astrometric QA (testbed item 15)
+# ---------------------------------------------------------------------------
+
+def test_scamp_iterations_after_first_share_tolerances():
+    """Later iterations keep iteration 2's tolerances (tighter ones sent
+    LBCB chip 4 to wrong matches)."""
+    from LBCgo.lbcregister import scamp_iteration_settings
+    first = scamp_iteration_settings(0)
+    later = [scamp_iteration_settings(i) for i in range(1, 6)]
+    assert first['aheader_suffix'] == '.ahead'
+    assert float(first['position_maxerr']) > float(later[0]['position_maxerr'])
+    assert all(s == later[0] for s in later)
+    assert all(s['mosaic_type'] == 'LOOSE' for s in [first] + later)
+    assert later[0]['position_maxerr'] == '0.1'
+    assert later[0]['crossid_radius'] == '5.0'
+
+
+def _qa_chip(directory, name, ra0, dec0, head_shift_arcsec=0.0, nstar=40,
+             seed=0, pv=False):
+    """A chip image (TAN WCS in PC form), its SExtractor-like catalog of
+    `nstar` stars, a reference table of the same stars, and a SCAMP-like
+    .head (CD form) offset by `head_shift_arcsec` in Dec."""
+    from astropy.wcs import WCS
+    rng = np.random.default_rng(seed)
+    nx, ny = 400, 800
+    scale = 0.224 / 3600
+    hdr = fits.Header()
+    hdr['CTYPE1'], hdr['CTYPE2'] = 'RA---TAN', 'DEC--TAN'
+    hdr['CRVAL1'], hdr['CRVAL2'] = ra0, dec0
+    hdr['CRPIX1'], hdr['CRPIX2'] = nx / 2, ny / 2
+    hdr['PC1_1'], hdr['PC2_2'] = -scale, scale
+    hdr['CDELT1'], hdr['CDELT2'] = 1.0, 1.0
+    path = Path(directory) / name
+    fits.HDUList([fits.PrimaryHDU(),
+                  fits.ImageHDU(np.zeros((ny, nx), 'f4'), hdr)]).writeto(path)
+    x = rng.uniform(20, nx - 20, nstar)
+    y = rng.uniform(20, ny - 20, nstar)
+    sky = WCS(hdr).pixel_to_world(x, y)
+    cat = fits.BinTableHDU.from_columns(
+        [fits.Column(name='XWIN_IMAGE', format='D', array=x + 1),
+         fits.Column(name='YWIN_IMAGE', format='D', array=y + 1),
+         fits.Column(name='FLAGS', format='I', array=np.zeros(nstar, int)),
+         fits.Column(name='MAGERR_AUTO', format='E',
+                     array=np.full(nstar, 0.01))], name='LDAC_OBJECTS')
+    fits.HDUList([fits.PrimaryHDU(), cat]).writeto(
+        str(path).replace('.fits', '.cat'))
+    cards = [('CRVAL1', ra0), ('CRVAL2', dec0 - head_shift_arcsec / 3600),
+             ('CRPIX1', nx / 2), ('CRPIX2', ny / 2), ('CD1_1', -scale),
+             ('CD1_2', 0.0), ('CD2_1', 0.0), ('CD2_2', scale)]
+    if pv:
+        cards += [('PV1_1', 1.0), ('PV2_1', 1.0)]
+    Path(str(path).replace('.fits', '.head')).write_text(
+        ''.join(fits.Card(k, v).image + '\n' for k, v in cards) +
+        'END'.ljust(80) + '\n')
+    return str(path), sky
+
+
+def _refcat_from(sky, path):
+    from LBCgo.refcat import write_scamp_refcat
+    t = Table({'ra': sky.ra.deg, 'dec': sky.dec.deg,
+               'ra_error': np.full(len(sky), 0.1),
+               'dec_error': np.full(len(sky), 0.1),
+               'pmra': np.zeros(len(sky)), 'pmdec': np.zeros(len(sky)),
+               'pmra_error': np.full(len(sky), 0.1),
+               'pmdec_error': np.full(len(sky), 0.1),
+               'phot_g_mean_mag': np.full(len(sky), 18.0),
+               'phot_g_mean_flux_over_error': np.full(len(sky), 500.)})
+    return write_scamp_refcat(t, str(path))
+
+
+def test_wcs_from_head_uses_head_and_pv(tmp_path):
+    """The .head's CD/CRVAL replace the image WCS, and its PV terms are
+    applied (TAN + PV read as TPV): a PV1_0 of 2" shifts positions by 2"."""
+    from LBCgo.lbcregister import wcs_from_head
+    f, sky = _qa_chip(tmp_path, 'e_1.fits', 244.8, 33.7, pv=True,
+                      head_shift_arcsec=3.0)
+    w = wcs_from_head(f)
+    assert w.wcs.has_cd()
+    c0 = w.pixel_to_world(199, 399)      # CRPIX (1-based) = 200, 400
+    # .head CRVAL2 is 3" south of the image header's
+    assert c0.dec.deg == pytest.approx(33.7 - 3.0 / 3600, abs=1e-7)
+    head = Path(f.replace('.fits', '.head'))
+    head.write_text(fits.Card('PV1_0', 2.0 / 3600).image + '\n' +
+                    head.read_text())
+    c1 = wcs_from_head(f).pixel_to_world(199, 399)
+    assert c0.separation(c1).arcsec == pytest.approx(2.0, abs=0.01)
+
+
+def test_chip_qa_flags_runaway_chip(tmp_path):
+    """A chip whose .head is 20" off matches no reference stars and is
+    flagged; the good chips of the exposure are not."""
+    from LBCgo.lbcregister import chip_astrometry_qa
+    from astropy.coordinates import SkyCoord
+    chips, skies = [], []
+    for chip, (ra, shift) in enumerate([(244.80, 0.0), (244.83, 0.0),
+                                        (244.86, 0.0), (244.89, 20.0)],
+                                       start=1):
+        f, sky = _qa_chip(tmp_path, f'lbcb.20140629.075810_{chip}.fits', ra,
+                          33.7, head_shift_arcsec=shift, seed=chip)
+        chips.append(f); skies.append(sky)
+    ref = _refcat_from(SkyCoord(np.concatenate([s.ra.deg for s in skies]),
+                                np.concatenate([s.dec.deg for s in skies]),
+                                unit='deg'), tmp_path / 'ref.ldac')
+    qa = chip_astrometry_qa(chips, ref)
+    qa.sort('chip')
+    assert list(qa['n_match'][:3]) == [40, 40, 40]
+    assert np.all(qa['match_rms'][:3] < 0.01)
+    assert qa['n_match'][3] == 0
+    assert list(qa['chip_bad']) == [False, False, False, True]
+    assert 'few_matches' in qa['chip_reason'][3]
+
+
+def test_merge_chip_qa_folds_flags(tmp_path):
+    from LBCgo.lbcregister import merge_chip_qa
+    qa = Table({'exposure': ['e', 'e'], 'chip': [1, 4],
+                'bad': [False, False], 'reason': ['', '']})
+    chip_qa = Table({'exposure': ['e', 'e'], 'chip': [1, 4],
+                     'n_match': [180, 1], 'match_rms': [0.05, 0.4],
+                     'match_dra': [0.0, 20.0], 'match_ddec': [0.0, -5.0],
+                     'chip_bad': [False, True],
+                     'chip_reason': ['', 'few_matches,match_rms']})
+    out = merge_chip_qa(qa, chip_qa)
+    assert list(out['bad']) == [False, True]
+    assert out['reason'][1] == 'few_matches,match_rms'
+    assert list(out['n_match']) == [180, 1]
