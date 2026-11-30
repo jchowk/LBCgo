@@ -11,7 +11,7 @@ import numpy as np
 from pathlib import Path
 from astropy.io import fits
 
-from conftest import N_CHIPS, NX_SCIENCE, NY, write_lbc_file
+from conftest import N_CHIPS, NX_SCIENCE, write_lbc_file
 
 
 # ---------------------------------------------------------------------------
@@ -37,68 +37,29 @@ def flat_file(filter_dir):
                           object_name='NGC891', nx=NX_SCIENCE)
 
 
-# ---------------------------------------------------------------------------
-# Output file count and naming
-# ---------------------------------------------------------------------------
-
-def test_extractchips_creates_four_files(filter_dir, flat_file):
-    """go_extractchips() must create *_1.fits through *_4.fits."""
+def test_extractchips_writes_one_file_per_chip(filter_dir, flat_file):
+    """*_1.fits ... *_4.fits, each primary + 1 chip with NEXTEND = 1, and
+    each holding the data of its own source extension; return_files=True
+    lists them."""
     from LBCgo.lbcproc import go_extractchips
-    go_extractchips([str(filter_dir) + '/'], verbose=False)
-    chip_files = list(filter_dir.glob('*_[1-4].fits'))
-    assert len(chip_files) == N_CHIPS, \
-        f"Expected {N_CHIPS} chip files, found {len(chip_files)}"
+    with fits.open(flat_file) as src:
+        source = {chip: src[chip].data.copy()
+                  for chip in range(1, N_CHIPS + 1)}
+    # Chips must differ, or a swapped order would go unnoticed
+    assert not np.allclose(source[1], source[2])
 
-
-def test_extractchips_output_filename_convention(filter_dir, flat_file):
-    """Output filenames follow the *_{chip}.fits pattern."""
-    from LBCgo.lbcproc import go_extractchips
-    go_extractchips([str(filter_dir) + '/'], verbose=False)
+    files = go_extractchips([str(filter_dir) + '/'],
+                            verbose=False, return_files=True)
+    assert isinstance(files, list) and len(files) == N_CHIPS
+    assert sorted(p.name for p in filter_dir.glob('*_[1-4].fits')) == \
+        [f'lbcb.20230101.000001_{chip}.fits' for chip in range(1, N_CHIPS + 1)]
+    for f in files:
+        assert Path(f).exists(), f
     for chip in range(1, N_CHIPS + 1):
-        expected = filter_dir / f'lbcb.20230101.000001_{chip}.fits'
-        assert expected.exists(), f"Expected {expected.name} to exist"
-
-
-# ---------------------------------------------------------------------------
-# Output file structure
-# ---------------------------------------------------------------------------
-
-def test_extractchips_single_extension_output(filter_dir, flat_file):
-    """Each chip file must have exactly 2 HDUs: primary + 1 chip."""
-    from LBCgo.lbcproc import go_extractchips
-    go_extractchips([str(filter_dir) + '/'], verbose=False)
-    hdul = fits.open(filter_dir / 'lbcb.20230101.000001_1.fits')
-    assert len(hdul) == 2, \
-        f"Expected 2 HDUs (primary + chip), got {len(hdul)}"
-    hdul.close()
-
-
-def test_extractchips_nextend_equals_one(filter_dir, flat_file):
-    """Primary header NEXTEND must be 1 in each chip file."""
-    from LBCgo.lbcproc import go_extractchips
-    go_extractchips([str(filter_dir) + '/'], verbose=False)
-    for chip in range(1, N_CHIPS + 1):
-        hdul = fits.open(filter_dir / f'lbcb.20230101.000001_{chip}.fits')
-        assert hdul[0].header['NEXTEND'] == 1, \
-            f"Chip {chip}: expected NEXTEND=1, got {hdul[0].header['NEXTEND']}"
-        hdul.close()
-
-
-def test_extractchips_chip_data_matches_source(filter_dir, flat_file):
-    """Chip 2 data in *_2.fits must match extension 2 in the source MEF."""
-    from LBCgo.lbcproc import go_extractchips
-
-    # Read chip 2 from source before extraction
-    src = fits.open(flat_file)
-    chip2_data = src[2].data.copy()
-    src.close()
-
-    go_extractchips([str(filter_dir) + '/'], verbose=False)
-
-    out = fits.open(filter_dir / 'lbcb.20230101.000001_2.fits')
-    assert np.allclose(out[1].data, chip2_data), \
-        "Chip 2 data in output does not match source extension 2"
-    out.close()
+        with fits.open(filter_dir / f'lbcb.20230101.000001_{chip}.fits') as out:
+            assert len(out) == 2, chip
+            assert out[0].header['NEXTEND'] == 1, chip
+            np.testing.assert_array_equal(out[1].data, source[chip])
 
 
 # ---------------------------------------------------------------------------
@@ -136,19 +97,8 @@ def test_extractchips_subset_chips(filter_dir, flat_file):
 
 
 # ---------------------------------------------------------------------------
-# Return value and single-string input
+# Single-string input
 # ---------------------------------------------------------------------------
-
-def test_extractchips_returns_filelist(filter_dir, flat_file):
-    """return_files=True must return a list of existing chip file paths."""
-    from LBCgo.lbcproc import go_extractchips
-    files = go_extractchips([str(filter_dir) + '/'],
-                             verbose=False, return_files=True)
-    assert isinstance(files, list)
-    assert len(files) == N_CHIPS
-    for f in files:
-        assert Path(f).exists(), f"Expected {f} to exist"
-
 
 def test_extractchips_single_dir_as_string(filter_dir, flat_file):
     """Passing a single string (not a list) must work without error."""

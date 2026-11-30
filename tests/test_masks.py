@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from pathlib import Path
 from astropy.io import fits
-from ccdproc import ImageFileCollection
+from LBCgo.headers import HeaderCollection
 
 from LBCgo import masks
 from conftest import (write_lbc_file, write_master_flat, LBC_KEYWORDS,
@@ -144,7 +144,7 @@ def _run_overscan(raw_dir, work_dir):
     """Run go_overscan; return full paths (it returns names relative to
     image_directory)."""
     from LBCgo.lbcproc import go_overscan
-    ic = ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    ic = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
     names = go_overscan(ic, image_directory=str(work_dir) + '/',
                         raw_directory=str(raw_dir) + '/',
                         verbose=False, return_files=True)
@@ -159,7 +159,7 @@ def _run_flatfield(over_files, flat_value=20000.0, edit_flat=None, **kwargs):
     if edit_flat is not None:
         with fits.open(flat, mode='update') as hdul:
             edit_flat(hdul)
-    ic = ImageFileCollection(over_dir, keywords=LBC_KEYWORDS,
+    ic = HeaderCollection(over_dir, keywords=LBC_KEYWORDS,
                              filenames=[Path(f).name for f in over_files])
     return go_flatfield(ic, flat_directory=over_dir, image_directory=over_dir,
                         input_directory=over_dir, cosmiccorrect=False,
@@ -202,7 +202,7 @@ def test_overscan_mask_follows_trimsec_offset(raw_dir, work_dir):
 def test_overscan_make_masks_false(raw_dir, work_dir):
     from LBCgo.lbcproc import go_overscan
     write_lbc_file(raw_dir, 'lbcb.20230101.000001.fits')
-    ic = ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    ic = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
     over = go_overscan(ic, image_directory=str(work_dir) + '/',
                        raw_directory=str(raw_dir) + '/', verbose=False,
                        return_files=True, make_masks=False)
@@ -302,7 +302,7 @@ def test_sidecars_excluded_from_object_collection(raw_dir, work_dir):
     _saturated_raw(raw_dir)
     over = _run_overscan(raw_dir, work_dir)
     _run_flatfield(over)
-    ic = ImageFileCollection(str(work_dir), keywords=LBC_KEYWORDS)
+    ic = HeaderCollection(str(work_dir), keywords=LBC_KEYWORDS)
     objects = ic.files_filtered(imagetyp='object')
     assert len(objects) == 1
     assert not any('.mask.' in f or '.weight.' in f for f in objects)
@@ -338,7 +338,7 @@ def test_targetdirectories_moves_sidecars(raw_dir, work_dir):
     _saturated_raw(raw_dir)
     over = _run_overscan(raw_dir, work_dir)
     flat_files = _run_flatfield(over)
-    ic = ImageFileCollection(str(work_dir), keywords=LBC_KEYWORDS,
+    ic = HeaderCollection(str(work_dir), keywords=LBC_KEYWORDS,
                              filenames=flat_files)
     _, fltr_dirs = make_targetdirectories(ic,
                                           image_directory=str(work_dir) + '/',
@@ -378,7 +378,7 @@ def test_flatfield_flags_cosmic_rays(raw_dir, work_dir):
     from LBCgo.lbcproc import go_flatfield
     over_dir = str(work_dir) + '/'
     write_master_flat(over_dir, filter_name='g-SLOAN')
-    ic = ImageFileCollection(over_dir, keywords=LBC_KEYWORDS,
+    ic = HeaderCollection(over_dir, keywords=LBC_KEYWORDS,
                              filenames=[Path(f).name for f in over])
     flat_files = go_flatfield(ic, flat_directory=over_dir,
                               image_directory=over_dir,

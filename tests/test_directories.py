@@ -9,10 +9,9 @@ passed without a trailing slash so that string concatenation of paths
 """
 
 import pytest
-import numpy as np
 from pathlib import Path
 from astropy.io import fits
-from ccdproc import ImageFileCollection
+from LBCgo.headers import HeaderCollection
 
 from conftest import (LBC_KEYWORDS, NX_SCIENCE, write_lbc_file,
                       write_master_flat)
@@ -89,7 +88,7 @@ def test_go_bias_default_name_and_directories(overscan_names, out_dir,
     from LBCgo.lbcproc import make_bias, go_bias
 
     # Only the bias frames: one_object_file also lives in raw_dir
-    ic_bias = ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS,
+    ic_bias = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS,
                                   filenames=[p.name for p in three_bias_files])
     make_bias(ic_bias, image_directory=str(out_dir),
               raw_directory=str(raw_dir), verbose=False)
@@ -127,7 +126,7 @@ def test_go_flatfield_uses_directories(overscan_names, out_dir, cwd_dir):
     from LBCgo.lbcproc import go_flatfield
 
     write_master_flat(out_dir, filter_name='g-SLOAN')
-    ic_over = ImageFileCollection(str(out_dir), keywords=LBC_KEYWORDS,
+    ic_over = HeaderCollection(str(out_dir), keywords=LBC_KEYWORDS,
                                   filenames=overscan_names)
     flat_files = go_flatfield(ic_over,
                               image_directory=str(out_dir),
@@ -155,7 +154,7 @@ def test_go_flatfield_overwrites_existing_data_copy(overscan_names, out_dir,
     stale = out_dir / 'data' / overscan_names[0]
     stale.write_bytes(b'stale')
 
-    ic_over = ImageFileCollection(str(out_dir), keywords=LBC_KEYWORDS,
+    ic_over = HeaderCollection(str(out_dir), keywords=LBC_KEYWORDS,
                                   filenames=overscan_names)
     go_flatfield(ic_over, image_directory=str(out_dir),
                  input_directory=str(out_dir), flat_directory=str(out_dir),
@@ -177,7 +176,7 @@ def test_targetdirs_and_extractchips_use_image_directory(cwd_dir, out_dir):
     name = 'lbcb.20230101.000001_flat.fits'
     write_lbc_file(out_dir, name, imagetyp='object', filter_name='g-SLOAN',
                    object_name='NGC891', nx=NX_SCIENCE)
-    ic = ImageFileCollection(str(out_dir), keywords=LBC_KEYWORDS)
+    ic = HeaderCollection(str(out_dir), keywords=LBC_KEYWORDS)
 
     _, fltr_dirs = make_targetdirectories(ic, image_directory=str(out_dir),
                                           verbose=False)
@@ -254,7 +253,7 @@ def test_go_bias_copies_sidecar_to_image_directory(overscan_names, out_dir,
     from LBCgo.masks import sidecar_name
 
     assert (out_dir / sidecar_name(overscan_names[0], 'mask')).is_file()
-    ic_bias = ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS,
+    ic_bias = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS,
                                   filenames=[p.name for p in three_bias_files])
     make_bias(ic_bias, image_directory=str(out_dir),
               raw_directory=str(raw_dir), verbose=False)

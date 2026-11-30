@@ -4,6 +4,8 @@
 
 - [x] Make `lbcproc.py` robust to invalid FITS header cards. (Done: `LBCgo/headers.py`; still to run on a real 2010-03 frame.) `ImageFileCollection` (ccdproc) parses every card in each header, so one bad card kills the whole scan. Known case: the 2010-03-18 LBCB frames (20 files, e.g. `lbcb.20100318.223618.fits.gz`) have an unquoted `PA_PNT = nan`, giving `VerifyError: Unparsable card (PA_PNT)`. `calibration/make_inputs.py` already works around this by reading only the needed keywords with `fits.getheader` (`_scan_headers`). Goal: do the same (or equivalent) wherever `lbcproc.py` / `lbcregister.py` build an `ImageFileCollection` from raw frames, and test with a 2010.03 frame.
 
+- [ ] `lbcgo(bias_proc=True)` makes `zero.fits` but never subtracts it: the `go_bias` call in the filter loop is a `print('')` placeholder. Recorded as a strict xfail, `tests/test_lbcgo.py::test_lbcgo_bias_proc_subtracts_bias`; remove the mark when fixed.
+
 - [ ] FIXPIX
 - [ ] Auto-identify bad astrometric fits.
 

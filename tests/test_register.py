@@ -10,9 +10,9 @@ import pytest
 import numpy as np
 from astropy.table import Table
 from pathlib import Path
-from unittest.mock import patch, MagicMock, call
+from unittest.mock import patch, MagicMock
 
-from conftest import write_lbc_file, NX_SCIENCE, NY
+from conftest import write_lbc_file, NX_SCIENCE
 
 
 # ---------------------------------------------------------------------------
@@ -38,15 +38,35 @@ def make_mock_votable():
 
 
 # ---------------------------------------------------------------------------
-# go_sextractor — binary-not-found guard
+# Binary-not-found guard (SExtractor, SCAMP, SWarp)
 # ---------------------------------------------------------------------------
 
-def test_sextractor_raises_if_no_binary():
-    """RuntimeError must be raised if 'sex' binary is absent."""
+def _run_sextractor(tmp_path):
     from LBCgo.lbcregister import go_sextractor
+    go_sextractor('dummy.fits')
+
+
+def _run_scamp(tmp_path):
+    from LBCgo.lbcregister import go_scamp
+    go_scamp('dummy.fits')
+
+
+def _run_swarp(tmp_path):
+    from LBCgo.lbcregister import go_swarp
+    f = write_lbc_file(tmp_path, 'img_1.fits', imagetyp='object',
+                       filter_name='g-SLOAN', nx=NX_SCIENCE)
+    go_swarp([str(f)])
+
+
+@pytest.mark.parametrize('run, name', [(_run_sextractor, 'SExtractor'),
+                                       (_run_scamp, 'SCAMP'),
+                                       (_run_swarp, 'SWarp')],
+                         ids=['sextractor', 'scamp', 'swarp'])
+def test_raises_if_no_binary(tmp_path, run, name):
+    """RuntimeError naming the tool if its binary is absent."""
     with patch('shutil.which', return_value=None):
-        with pytest.raises(RuntimeError, match="SExtractor"):
-            go_sextractor('dummy.fits')
+        with pytest.raises(RuntimeError, match=name):
+            run(tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -90,18 +110,6 @@ def test_sextractor_missing_paramfile_returns_none(tmp_path):
                                paramfile='/nonexistent/file.param',
                                verbose=False)
     assert result is None
-
-
-# ---------------------------------------------------------------------------
-# go_scamp — binary-not-found guard
-# ---------------------------------------------------------------------------
-
-def test_scamp_raises_if_no_binary():
-    """RuntimeError must be raised if 'scamp' binary is absent."""
-    from LBCgo.lbcregister import go_scamp
-    with patch('shutil.which', return_value=None):
-        with pytest.raises(RuntimeError, match="SCAMP"):
-            go_scamp('dummy.fits')
 
 
 # ---------------------------------------------------------------------------
@@ -152,21 +160,6 @@ def test_scamp_uses_gaia_dr3_by_default(tmp_path):
     all_cmds = ' '.join(' '.join(c[0][0]) for c in mp.call_args_list)
     assert 'GAIA-DR3' in all_cmds, \
         f"Expected 'GAIA-DR3' in scamp commands, got: {all_cmds}"
-
-
-# ---------------------------------------------------------------------------
-# go_swarp — binary-not-found guard
-# ---------------------------------------------------------------------------
-
-def test_swarp_raises_if_no_binary(tmp_path):
-    """RuntimeError must be raised if 'swarp' binary is absent."""
-    from LBCgo.lbcregister import go_swarp
-    f = write_lbc_file(tmp_path, 'img_1.fits',
-                       imagetyp='object', filter_name='g-SLOAN',
-                       nx=NX_SCIENCE)
-    with patch('shutil.which', return_value=None):
-        with pytest.raises(RuntimeError, match="SWarp"):
-            go_swarp([str(f)])
 
 
 # ---------------------------------------------------------------------------
@@ -703,10 +696,6 @@ def _swarp_cmd(tmp_path, names=('img1_1.fits',), sidecars=(), heads=(),
          patch('astropy.io.fits.setval'):
         go_swarp(files, verbose=False, **kwargs)
     return mp.call_args[0][0], mp.call_args[1]
-
-
-def _opt(cmd, flag):
-    return cmd[cmd.index(flag) + 1]
 
 
 def test_swarp_defaults_clipped_background_1024(tmp_path):

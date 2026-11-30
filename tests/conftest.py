@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from pathlib import Path
 from astropy.io import fits
-from ccdproc import ImageFileCollection
+from LBCgo.headers import HeaderCollection
 
 # ---------------------------------------------------------------------------
 # Constants shared across tests
@@ -193,24 +193,24 @@ def three_flat_files(raw_dir):
 
 
 # ---------------------------------------------------------------------------
-# ImageFileCollection fixtures
+# HeaderCollection fixtures (what lbcgo passes to each stage)
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def ic_objects(raw_dir, one_object_file):
-    """ImageFileCollection containing only the object file."""
-    return ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    """HeaderCollection containing only the object file."""
+    return HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
 
 
 @pytest.fixture
 def ic_with_flats(raw_dir, one_object_file, three_flat_files):
-    """ImageFileCollection containing object + flat files."""
-    return ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    """HeaderCollection containing object + flat files."""
+    return HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
 
 
 @pytest.fixture
 def ic_bias_only(raw_dir, three_bias_files):
-    """ImageFileCollection containing only bias frames."""
-    return ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    """HeaderCollection containing only bias frames."""
+    return HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
 
 
 # ---------------------------------------------------------------------------
