@@ -106,3 +106,22 @@ def test_extractchips_single_dir_as_string(filter_dir, flat_file):
     # Pass string, not list
     go_extractchips(str(filter_dir) + '/', verbose=False)
     assert (filter_dir / 'lbcb.20230101.000001_1.fits').exists()
+
+
+def test_extractchips_writes_standard_obs_keywords(filter_dir):
+    """Chip images carry MJD-OBS/DATE-OBS copied from LBC's MJD_OBS/DATE_OBS
+    (in the primary header), so SCAMP gets the observation epoch."""
+    from LBCgo.lbcproc import go_extractchips
+    p = write_lbc_file(filter_dir, 'lbcb.20230101.000002_flat.fits',
+                       imagetyp='object', filter_name='g-SLOAN',
+                       object_name='NGC891', nx=NX_SCIENCE)
+    with fits.open(p, mode='update') as hdul:
+        hdul[0].header['MJD_OBS'] = 59945.25
+        hdul[0].header['DATE_OBS'] = '2023-01-01T06:00:00.000'
+    chips = go_extractchips([str(filter_dir) + '/'], verbose=False,
+                            return_files=True)
+    assert chips
+    for chip_file in chips:
+        hdr = fits.getheader(chip_file, 1)
+        assert hdr['MJD-OBS'] == 59945.25
+        assert hdr['DATE-OBS'] == '2023-01-01T06:00:00.000'

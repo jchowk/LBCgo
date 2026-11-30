@@ -10,6 +10,8 @@ except PackageNotFoundError:
     # Package not installed (e.g., running from source without pip install)
     __version__ = "unknown"
 
+from .exceptions import LBCgoWarning
+
 # Re-export primary functions to make them directly available
 from .lbcproc import lbcgo
 from .lbcregister import go_sextractor, go_register
@@ -19,4 +21,4 @@ from .lbcproc import *
 from .lbcregister import *
 
 # Define public API
-__all__ = ['lbcgo', 'go_sextractor', 'go_register']
+__all__ = ['lbcgo', 'go_sextractor', 'go_register', 'LBCgoWarning']

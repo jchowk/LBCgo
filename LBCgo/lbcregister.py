@@ -1,6 +1,8 @@
 import os
 import numpy as np
 import shutil
+import sys
+import subprocess
 from subprocess import Popen, DEVNULL
 import shlex
 from glob import glob
@@ -11,6 +13,9 @@ from astropy.table import Table
 import LBCgo
 import re
 import tempfile
+import warnings
+from astropy.time import Time
+from .exceptions import LBCgoWarning
 from . import masks as lbcmasks
 
 
@@ -23,8 +28,19 @@ ASTROMATIC_NAMES = {'sex': ('sex', 'source-extractor'),
                     'swarp': ('swarp', 'SWarp')}
 
 
+def _env_bin_dir():
+    """Directory of the running Python's executables (its env's ``bin``)."""
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
 def find_astromatic_tool(tool):
-    """Return the executable name for an astromatic tool, or None if absent.
+    """Return the absolute path of an astromatic tool, or None if absent.
+
+    The running Python's own environment (``bin`` next to
+    ``sys.executable``) is searched first, then ``PATH``. Calling the
+    tools by bare name used whichever came first on ``PATH``, so an
+    un-activated env silently ran another env's binaries (J1619 testbed
+    item 12: SWarp 2.38.0 from ``main`` instead of 2.41.5 from ``lbcgo``).
 
     Parameters
     ----------
@@ -32,9 +48,15 @@ def find_astromatic_tool(tool):
         Generic tool name; the alternatives in ``ASTROMATIC_NAMES`` are tried
         in order.
     """
+    env_bin = _env_bin_dir()
     for name in ASTROMATIC_NAMES[tool]:
-        if shutil.which(name):
-            return name
+        candidate = os.path.join(env_bin, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    for name in ASTROMATIC_NAMES[tool]:
+        found = shutil.which(name)
+        if found:
+            return os.path.abspath(found)
     return None
 
 
@@ -292,25 +314,28 @@ def go_sextractor(inputfile,
 def scamp_iteration_settings(iteration):
     """Return the SCAMP tolerances for a 0-based iteration number.
 
-    Iteration 0 is loose (``MOSAIC_TYPE LOOSE``, reads ``.ahead`` files);
-    later iterations fix the focal plane, read the previous ``.head`` as
-    input astrometry, and tighten the match tolerances.
+    Every iteration uses ``MOSAIC_TYPE LOOSE``. Iteration 0 reads ``.ahead``
+    files (or the image WCS) with wide tolerances; every later iteration
+    reads the previous ``.head`` and uses the same, tighter tolerances.
+
+    History (J1619+3342 LBC testbed, 2026-11-30):
+
+    - ``FIX_FOCALPLANE`` after the first pass raised the internal rms from
+      ~0.03" to 0.3-0.7" (LBCR i-band); it was dropped.
+    - Tightening further in iterations 3-4 (``POSITION_MAXERR`` 0.05' and
+      0.025', ``POSANGLE_MAXERR`` 1 deg, ``PIXSCALE_MAXERR`` 1.05,
+      ``CROSSID_RADIUS`` 2.5") sent LBCB chip 4 (rotated 90 deg on the sky)
+      to wrong pattern matches 20-380" away in g-SLOAN. Repeating
+      iteration 2's tolerances fixed it (chip 4 at 0.050" vs Gaia) and left
+      i and r unchanged or better.
     """
     if iteration == 0:
         return dict(mosaic_type='LOOSE', pixscale_maxerr='1.2',
                     position_maxerr='1', posangle_maxerr='5.0',
                     crossid_radius='7.5', aheader_suffix='.ahead')
-    if iteration == 1:
-        return dict(mosaic_type='FIX_FOCALPLANE', pixscale_maxerr='1.1',
-                    position_maxerr='0.1', posangle_maxerr='3.0',
-                    crossid_radius='5.0', aheader_suffix='.head')
-    if iteration == 2:
-        return dict(mosaic_type='FIX_FOCALPLANE', pixscale_maxerr='1.05',
-                    position_maxerr='0.05', posangle_maxerr='1.0',
-                    crossid_radius='5.0', aheader_suffix='.head')
-    return dict(mosaic_type='FIX_FOCALPLANE', pixscale_maxerr='1.05',
-                position_maxerr='0.025', posangle_maxerr='1.0',
-                crossid_radius='2.5', aheader_suffix='.head')
+    return dict(mosaic_type='LOOSE', pixscale_maxerr='1.1',
+                position_maxerr='0.1', posangle_maxerr='3.0',
+                crossid_radius='5.0', aheader_suffix='.head')
 
 
 def go_scamp(inputfile,
@@ -632,11 +657,180 @@ def scamp_qa_table(xmlfile, groups, max_ref_rms=0.2, min_xy_contrast=2.0,
     return qa
 
 
+def wcs_from_head(chip_file, head_file=None):
+    """Astropy WCS of a chip image with a SCAMP ``.head`` applied.
+
+    The ``.head`` cards replace those of the image extension; with ``PV``
+    distortion terms the ``TAN`` projection becomes ``TPV`` (what SCAMP and
+    SWarp mean by TAN + PV).
+    """
+    from astropy.wcs import WCS, FITSFixedWarning
+    if head_file is None:
+        head_file = os.path.splitext(chip_file)[0] + '.head'
+    with fits.open(chip_file) as hdul:
+        hdr = (hdul[1] if len(hdul) > 1 else hdul[0]).header.copy()
+    has_cd = False
+    with open(head_file) as fh:
+        for line in fh:
+            key = line[:8].strip()
+            if key in ('', 'END', 'COMMENT', 'HISTORY') or line[8:10] != '= ':
+                continue
+            card = fits.Card.fromstring(line.rstrip('\n').ljust(80))
+            hdr[card.keyword] = card.value
+            has_cd |= card.keyword.startswith('CD')
+    if has_cd:
+        for key in [k for k in hdr if k.startswith(('PC1_', 'PC2_', 'CDELT'))]:
+            del hdr[key]
+    if any(k.startswith('PV') for k in hdr):
+        for key in ('CTYPE1', 'CTYPE2'):
+            hdr[key] = str(hdr[key]).replace('-TAN', '-TPV')
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', FITSFixedWarning)
+        return WCS(hdr)
+
+
+def chip_astrometry_qa(chip_files, refcat_file, match_radius=0.5,
+                       max_magerr=0.05, min_match_frac=0.5,
+                       max_chip_rms=0.2):
+    """Check each chip's SCAMP solution against the reference catalog.
+
+    SCAMP's own statistics (``ASTIRMS``/``ASTRRMS`` in the ``.head``, the
+    XML ``Fields`` table) are per exposure or per instrument, so one chip
+    with a runaway solution does not show in them. Here each chip's
+    SExtractor catalog (``<base>_<chip>.cat``; ``FLAGS == 0``,
+    ``MAGERR_AUTO < max_magerr``) is projected through its ``.head``
+    (`wcs_from_head`) and matched to the reference stars (``X_WORLD``,
+    ``Y_WORLD`` of a FITS-LDAC reference catalog) within `match_radius`
+    arcsec.
+
+    Returns a Table with one row per chip: ``exposure``, ``chip``,
+    ``n_cat``, ``n_match``, ``match_rms`` and median offsets ``match_dra``,
+    ``match_ddec`` (arcsec; reference minus chip), and ``chip_bad`` /
+    ``chip_reason``: ``few_matches`` if ``n_match`` is below
+    `min_match_frac` x the median of the exposure's chips, ``match_rms`` if
+    the rms exceeds `max_chip_rms`.
+    """
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    ref = Table.read(refcat_file, hdu='LDAC_OBJECTS')
+    refpos = SkyCoord(ref['X_WORLD'], ref['Y_WORLD'], unit='deg')
+    rows = []
+    for chip_file in chip_files:
+        m = CHIP_FILE_RE.match(os.path.basename(chip_file))
+        cat = Table.read(os.path.splitext(chip_file)[0] + '.cat',
+                         hdu='LDAC_OBJECTS')
+        cat = cat[(cat['FLAGS'] == 0) & (cat['MAGERR_AUTO'] < max_magerr)]
+        n_match, rms, dra, ddec = 0, np.nan, np.nan, np.nan
+        if len(cat):
+            pos = wcs_from_head(chip_file).pixel_to_world(
+                np.asarray(cat['XWIN_IMAGE']) - 1,
+                np.asarray(cat['YWIN_IMAGE']) - 1)
+            idx, sep, _ = pos.match_to_catalog_sky(refpos)
+            ok = sep < match_radius * u.arcsec
+            n_match = int(ok.sum())
+            if n_match:
+                rms = float(np.sqrt(np.mean(sep[ok].arcsec ** 2)))
+                d_ra, d_dec = pos[ok].spherical_offsets_to(refpos[idx[ok]])
+                dra = float(np.median(d_ra.to_value(u.arcsec)))
+                ddec = float(np.median(d_dec.to_value(u.arcsec)))
+        rows.append((m.group('base') if m else os.path.basename(chip_file),
+                     int(m.group('chip')) if m else -1, len(cat), n_match,
+                     rms, dra, ddec))
+    qa = Table(rows=rows, names=['exposure', 'chip', 'n_cat', 'n_match',
+                                 'match_rms', 'match_dra', 'match_ddec'],
+               dtype=[str, int, int, int, float, float, float])
+    qa['exposure'] = [os.path.basename(e) for e in qa['exposure']]
+    for col in ('match_rms', 'match_dra', 'match_ddec'):
+        qa[col].unit = 'arcsec'
+    bad, reasons = [], []
+    for row in qa:
+        same = qa['exposure'] == row['exposure']
+        why = []
+        if row['n_match'] < min_match_frac * np.median(qa['n_match'][same]):
+            why.append('few_matches')
+        if not row['match_rms'] <= max_chip_rms:
+            why.append('match_rms')
+        bad.append(bool(why))
+        reasons.append(','.join(why))
+    qa['chip_bad'] = bad
+    qa['chip_reason'] = reasons
+    qa.meta.update(match_radius=match_radius, min_match_frac=min_match_frac,
+                   max_chip_rms=max_chip_rms)
+    return qa
+
+
+def merge_chip_qa(qa, chip_qa):
+    """Add the `chip_astrometry_qa` columns to the SCAMP QA table and fold
+    its flags into ``bad``/``reason``."""
+    key = {(r['exposure'], int(r['chip'])): r for r in chip_qa}
+    for col in ('n_match', 'match_rms', 'match_dra', 'match_ddec'):
+        qa[col] = [key[(e, int(c))][col] if (e, int(c)) in key else
+                   (0 if col == 'n_match' else np.nan)
+                   for e, c in zip(qa['exposure'], qa['chip'])]
+        if col != 'n_match':
+            qa[col].unit = 'arcsec'
+    reasons = [str(r) for r in qa['reason'].filled('')] \
+        if hasattr(qa['reason'], 'filled') else [str(r) for r in qa['reason']]
+    bad = list(qa['bad'])
+    for i, (e, c) in enumerate(zip(qa['exposure'], qa['chip'])):
+        r = key.get((e, int(c)))
+        if r is not None and r['chip_bad']:
+            bad[i] = True
+            reasons[i] = ','.join([x for x in (reasons[i], r['chip_reason'])
+                                   if x])
+    qa['bad'] = bad
+    qa['reason'] = reasons
+    qa.meta.update({'chip_' + k: v for k, v in chip_qa.meta.items()})
+    return qa
+
+
+# Plausible observation epochs for LBC data (MJD): from 2005.0 (before LBC
+# science operations began) to one day from now. Anything else means the
+# epoch keyword is missing or wrong, and propagating Gaia proper motions to
+# it would move stars far from their observed positions.
+LBC_MIN_MJD = 53371.0
+
+
+def field_epochs(chip_files):
+    """``{chip file: MJD-OBS or None}`` from the chip image headers.
+
+    Looks in the image extension (1) first, then the primary header.
+    """
+    epochs = {}
+    for fl in chip_files:
+        mjd = None
+        with fits.open(fl) as hdul:
+            for hdu in hdul[1:2] + hdul[0:1]:
+                if 'MJD-OBS' in hdu.header:
+                    try:
+                        mjd = float(hdu.header['MJD-OBS'])
+                    except (TypeError, ValueError):
+                        mjd = None
+                    break
+        epochs[fl] = mjd
+    return epochs
+
+
+def check_field_epochs(chip_files, max_mjd=None):
+    """Return the chip files whose ``MJD-OBS`` is missing or implausible.
+
+    Plausible means ``LBC_MIN_MJD <= MJD-OBS <= max_mjd`` (default: now + 1
+    day).
+    """
+    if max_mjd is None:
+        max_mjd = Time.now().mjd + 1.0
+    return [fl for fl, mjd in field_epochs(chip_files).items()
+            if mjd is None or not np.isfinite(mjd)
+            or not (LBC_MIN_MJD <= mjd <= max_mjd)]
+
+
 def go_scamp_joint(chip_files,
                    astrometric_catalog='GAIA-DR3',
-                   num_iterations=3,
+                   num_iterations=4,
                    configfile=None,
                    astref_epoch='FIELDS_AVERAGE',
+                   local_refcat=True,
+                   refcat_file=None,
                    qa_file='astrometry_qa.ecsv',
                    max_ref_rms=0.2,
                    min_xy_contrast=2.0,
@@ -658,9 +852,19 @@ def go_scamp_joint(chip_files,
     astrometric_catalog : str, optional
         SCAMP ``ASTREF_CATALOG``. Default: ``'GAIA-DR3'``
     num_iterations : int, optional
-        Iterations with tightening tolerances (minimum 2). Default: 3
+        Iterations with tightening tolerances (minimum 2). Default: 4
     configfile : str or None, optional
         SCAMP configuration; None uses ``scamp.lbc.conf``.
+    local_refcat : bool, optional
+        For ``astrometric_catalog='GAIA-DR3'``, query Gaia DR3 from the ESA
+        archive (`LBCgo.refcat`; cached as ``refcat_gaiadr3.fits`` in the
+        filter directory) and give SCAMP the result as a local file
+        (``ASTREF_CATALOG FILE``). SCAMP's own VizieR client no longer works
+        (VizieR's ``/viz-bin/`` interface returns 404). False passes
+        `astrometric_catalog` straight to SCAMP. Default: True
+    refcat_file : str or None, optional
+        Ready-made FITS-LDAC reference catalog (`LBCgo.refcat` format) to use
+        instead; implies ``ASTREF_CATALOG FILE``. Default: None
     astref_epoch : {'FIELDS_AVERAGE', 'ORIGINAL', 'MANUAL'}, optional
         SCAMP ``ASTREFEPOCH_TYPE``: epoch to which reference-catalog proper
         motions are propagated. Default: ``'FIELDS_AVERAGE'``
@@ -691,6 +895,19 @@ def go_scamp_joint(chip_files,
     groups = group_chips_by_exposure(chip_files)
     workdir = os.path.dirname(os.path.abspath(next(iter(groups.values()))[0]))
 
+    # Proper motions are propagated to the field epochs; with a missing or
+    # bogus epoch (SCAMP then uses 0.0) that would wreck the matching, so
+    # fall back to the catalog's own epoch (no propagation) and say so.
+    bad_epochs = check_field_epochs(chip_files)
+    if bad_epochs and astref_epoch != 'ORIGINAL':
+        warnings.warn(
+            '{0} chip(s) have a missing or implausible MJD-OBS (e.g. {1}); '
+            'not propagating reference proper motions '
+            '(ASTREFEPOCH_TYPE ORIGINAL instead of {2}).'.format(
+                len(bad_epochs), os.path.basename(bad_epochs[0]),
+                astref_epoch), LBCgoWarning)
+        astref_epoch = 'ORIGINAL'
+
     # One merged catalog per exposure
     exp_cats = {}
     for base, chips in groups.items():
@@ -702,7 +919,7 @@ def go_scamp_joint(chip_files,
         exp_cats[base] = merge_ldac(chip_cats, base + '_exp.cat')
     if len({len(c) for c in groups.values()}) > 1:
         print("WARNING: exposures have different numbers of chips; SCAMP's "
-              "FIX_FOCALPLANE assumes a common layout.")
+              "the shared (INSTRUMENT) distortion assumes a common layout.")
 
     # SCAMP's option parser splits on spaces: run in the catalog directory
     # with relative names, and use a space-free copy of the config if needed.
@@ -712,6 +929,22 @@ def go_scamp_joint(chip_files,
         staged = os.path.join(stage.name, os.path.basename(configfile))
         shutil.copy(configfile, staged)
         configfile = staged
+    # Reference catalog: a local file (ESA Gaia archive query, or given)
+    # unless the caller asks SCAMP to query a server itself.
+    astref_args = ['-ASTREF_CATALOG', astrometric_catalog]
+    if refcat_file is None and local_refcat and \
+            astrometric_catalog.upper() == 'GAIA-DR3':
+        from .refcat import build_scamp_refcat
+        refcat_file = build_scamp_refcat(chip_files, workdir,
+                                         verbose=verbose)
+    if refcat_file is not None:
+        # SCAMP's option parser splits on spaces: use a name relative to the
+        # catalog directory, copying the file there if it lives elsewhere.
+        if os.path.dirname(os.path.abspath(refcat_file)) != workdir:
+            shutil.copy(refcat_file, workdir)
+        astref_args = ['-ASTREF_CATALOG', 'FILE',
+                       '-ASTREFCAT_NAME', os.path.basename(refcat_file)]
+
     xmlname = 'scamp.xml'
     rel_cats = [os.path.relpath(os.path.abspath(c), workdir)
                 for c in exp_cats.values()]
@@ -726,7 +959,7 @@ def go_scamp_joint(chip_files,
                     '-POSITION_MAXERR', it['position_maxerr'],
                     '-CROSSID_RADIUS', it['crossid_radius'],
                     '-AHEADER_SUFFIX', it['aheader_suffix'],
-                    '-ASTREF_CATALOG', astrometric_catalog,
+                    ] + astref_args + [
                     '-ASTREFEPOCH_TYPE', astref_epoch,
                     '-STABILITY_TYPE', 'INSTRUMENT',
                     '-ASTRINSTRU_KEY', 'FILTER',
@@ -761,6 +994,25 @@ def go_scamp_joint(chip_files,
                         min_xy_contrast=min_xy_contrast,
                         astref_catalog=astrometric_catalog,
                         astref_epoch=astref_epoch)
+    if refcat_file is not None:
+        try:
+            rhdr = fits.getheader(os.path.join(workdir,
+                                               os.path.basename(refcat_file)))
+            qa.meta.update(refcat_file=os.path.basename(refcat_file),
+                           refcat_epoch=rhdr.get('REFEPOCH'),
+                           refcat_service=rhdr.get('REFSERV'))
+        except OSError:
+            qa.meta.update(refcat_file=os.path.basename(refcat_file))
+    # Per-chip check against the reference stars (SCAMP's statistics are
+    # per exposure; a single runaway chip does not show in them)
+    if refcat_file is not None:
+        try:
+            qa = merge_chip_qa(qa, chip_astrometry_qa(
+                [c for chips in groups.values() for c in chips],
+                os.path.join(workdir, os.path.basename(refcat_file))))
+        except Exception as err:   # QA must not abort a registration
+            warnings.warn('Per-chip astrometric QA skipped: {0}: {1}'.format(
+                type(err).__name__, err), LBCgoWarning)
     nbad = int(np.sum(qa['bad']))
     if nbad:
         print("WARNING: {0} chip astrometric solution(s) flagged; see "
@@ -844,9 +1096,15 @@ def go_swarp(inputfiles,
     Returns
     -------
     None
-        Writes ``<output_filename>`` and ``<output_filename>.weight.fits``
-        to the current directory. Mean exposure-time-weighted airmass is
-        written to the output header.
+        Writes ``<object>.<filter>.mos.fits`` and ``.mos.weight.fits`` next
+        to the input chips (a relative `output_filename` is taken relative
+        to the current directory), plus two provenance sidecars:
+        ``.mos.swarp.xml`` (SWarp's XML report) and ``.mos.inputs.ecsv``
+        (one row per input chip). The mosaic header is fixed up by
+        `_finalize_mosaic`: units (``BUNIT``; ``ADU/s`` when SCAMP's
+        ``FLXSCALE`` is ~1/EXPTIME), ``EXPTIME``/``TEXPTIME``/``NCOMBINE``,
+        an effective ``GAIN`` and conservative ``SATURATE`` for those units,
+        observation dates, airmass, and LBCgo/SWarp/astrometry provenance.
     """
 
     combine_type = str(combine_type).upper()
@@ -894,6 +1152,9 @@ def go_swarp(inputfiles,
         # Create final output filename
         output_filename = (imhead['object']).\
             replace(' ','')+'.'+filter_text+'.mos.fits'
+        # Next to the inputs, not in the current directory
+        output_filename = os.path.join(
+            os.path.dirname(os.path.abspath(inputfiles[0])), output_filename)
 
     # Rename the weight image
     weight_filename = output_filename.replace('.mos.fits','.mos.weight.fits')
@@ -970,8 +1231,10 @@ def go_swarp(inputfiles,
         cmd_flags += ['-SUBTRACT_BACK', 'Y', '-BACK_SIZE', str(int(back_size))]
     else:
         cmd_flags += ['-SUBTRACT_BACK', 'N']
-    if stage is not None:
-        cmd_flags += ['-XML_NAME', os.path.join(stage.name, 'swarp.xml')]
+    xml_final = os.path.splitext(output_filename)[0] + '.swarp.xml'
+    swarp_xml = (os.path.join(stage.name, 'swarp.xml') if stage is not None
+                 else xml_final)
+    cmd_flags += ['-WRITE_XML', 'Y', '-XML_NAME', swarp_xml]
 
     # Create the final command:
     cmd = [swarp_exe] + swarp_inputs + cmd_flags
@@ -1003,12 +1266,231 @@ def go_swarp(inputfiles,
                 if not os.path.exists(produced):
                     raise RuntimeError("SWarp did not write {0}".format(produced))
                 shutil.move(produced, final)
+            if os.path.exists(swarp_xml):
+                shutil.move(swarp_xml, xml_final)
     finally:
         if stage is not None:
             stage.cleanup()
 
     # Add airmass to header:
     fits.setval(output_filename,'AIRMASS',value=airmass)
+
+    # Units, effective gain/saturation and provenance (needs the products)
+    if os.path.exists(output_filename):
+        _finalize_mosaic(output_filename, inputfiles, head_files,
+                         weight_files, have_fscale=have_fscale,
+                         settings=dict(combine_type=combine_type,
+                                       clip_sigma=clip_sigma,
+                                       clip_ampfrac=clip_ampfrac,
+                                       subtract_back=subtract_back,
+                                       back_size=back_size,
+                                       use_weight=have_weights),
+                         configfile=configfile,
+                         xml_file=xml_final if os.path.exists(xml_final)
+                         else None,
+                         verbose=verbose)
+
+
+def _lbcgo_commit():
+    """Short git commit of the LBCgo checkout, or None (not a git tree)."""
+    try:
+        out = subprocess.run(['git', '-C', LBCgo.__path__[0], 'rev-parse',
+                              '--short', 'HEAD'], capture_output=True,
+                             text=True, timeout=10)
+        if out.returncode != 0:
+            return None
+        dirty = subprocess.run(['git', '-C', LBCgo.__path__[0], 'status',
+                                '--porcelain', '--untracked-files=no'],
+                               capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() + ('-dirty' if dirty.stdout.strip() else '')
+    except Exception:
+        return None
+
+
+def _config_value(configfile, key, default=None):
+    """Value of `key` in an astromatic configuration file."""
+    try:
+        with open(configfile) as fh:
+            for line in fh:
+                parts = line.split('#')[0].split()
+                if len(parts) >= 2 and parts[0] == key:
+                    return parts[1]
+    except OSError:
+        pass
+    return default
+
+
+def _head_value(head_file, key):
+    """Value of `key` in a SCAMP .head file (first occurrence), or None."""
+    if not os.path.exists(head_file):
+        return None
+    with open(head_file) as fh:
+        for line in fh:
+            if line[:8].strip() == key:
+                return fits.Card.fromstring(line.rstrip('\n').ljust(80)).value
+    return None
+
+
+def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
+                     have_fscale=True, settings=None, configfile=None,
+                     xml_file=None, verbose=True):
+    """Make the SWarp mosaic header describe the data, and record inputs.
+
+    SWarp copies ``EXPTIME``/``GAIN``/``SATURATE``/``RDNOISE`` from the
+    first input, but with SCAMP's ``FLXSCALE`` (~1/EXPTIME) the co-add is in
+    ADU/s. This sets, in the primary header:
+
+    - ``BUNIT``: ``'ADU/s'`` if FLXSCALE x EXPTIME is ~1 for the inputs,
+      otherwise ``'ADU'`` (scaled by FLXSCALE when it was applied);
+    - ``EXPTIME`` = 1 (ADU/s) or the mean exposure (ADU); ``TEXPTIME`` =
+      summed exposure of the distinct exposures; ``NCOMBINE`` = their number;
+    - ``GAIN``: effective gain for these units at full coverage, the median
+      input gain x TEXPTIME (ADU/s) or x NCOMBINE (ADU, mean combine), so
+      SExtractor's Poisson errors are right where all exposures overlap;
+    - ``SATURATE``: the lowest input ``SATURATE`` x FLXSCALE (conservative);
+    - ``RDNOISE`` removed (not meaningful for a co-add);
+    - ``MJD-OBS``/``DATE-OBS`` (first exposure), ``MJD-END`` (last);
+    - provenance: LBCgo version and commit, SWarp settings and version,
+      SCAMP astrometric QA summary and reference catalog (from
+      ``astrometry_qa.ecsv`` next to the inputs, if present).
+
+    Writes ``<mosaic>.inputs.ecsv``: one row per input chip.
+    """
+    from astropy.time import Time as _Time
+    settings = settings or {}
+    rows = []
+    for fl, hf, wf in zip(inputfiles, head_files, weight_files):
+        with fits.open(fl) as hdul:
+            hdr = hdul[1].header.copy() if len(hdul) > 1 else hdul[0].header.copy()
+            for k, v in hdul[0].header.items():
+                if k not in hdr and k not in ('', 'COMMENT', 'HISTORY'):
+                    hdr[k] = v
+        gain = None
+        if os.path.exists(wf):
+            with fits.open(wf) as whdul:
+                for h in whdul:
+                    if 'GAIN' in h.header:
+                        gain = float(h.header['GAIN'])
+                        break
+        if gain is None:
+            gain = float(hdr.get('GAIN', np.nan))
+        fscale = _head_value(hf, 'FLXSCALE') if have_fscale else None
+        base = os.path.basename(fl)
+        m = CHIP_FILE_RE.match(base)
+        rows.append(dict(
+            file=base,
+            exposure=m.group('base') if m else base,
+            chip=int(m.group('chip')) if m else -1,
+            exptime=float(hdr.get('EXPTIME', np.nan)),
+            flxscale=float(fscale) if fscale is not None else 1.0,
+            mjd_obs=float(hdr.get('MJD-OBS', hdr.get('MJD_OBS', np.nan))),
+            airmass=float(hdr.get('AIRMASS', np.nan)),
+            gain=gain,
+            saturate=float(hdr.get('SATURATE', np.nan))))
+    tab = Table(rows=rows)
+    tab.meta['mosaic'] = os.path.basename(output_filename)
+    tab.write(os.path.splitext(output_filename)[0] + '.inputs.ecsv',
+              overwrite=True)
+
+    exps = np.unique(tab['exposure'], return_index=True)[1]
+    texp = float(np.nansum(tab['exptime'][exps]))
+    if not np.isfinite(texp):
+        texp = 0.0
+    nexp = len(exps)
+    per_second = have_fscale and \
+        0.5 < np.nanmedian(tab['flxscale'] * tab['exptime']) < 2.0
+    gain = (float(np.nanmedian(tab['gain'])) if np.any(np.isfinite(tab['gain']))
+            else np.nan)
+    mjd = tab['mjd_obs'][np.isfinite(tab['mjd_obs'])]
+
+    with fits.open(output_filename, mode='update') as hdul:
+        h = hdul[0].header
+        # Unknown gain: drop the copied (wrong-unit) value rather than keep it
+        if 'GAIN' in h:
+            del h['GAIN']
+        if per_second:
+            h['BUNIT'] = ('ADU/s', 'FLXSCALE (SCAMP) ~ 1/EXPTIME applied')
+            h['EXPTIME'] = (1.0, '[s] data are per second; see TEXPTIME')
+            if np.isfinite(gain):
+                h['GAIN'] = (gain * texp, '[e-/(ADU/s)] median gain x TEXPTIME')
+        else:
+            h['BUNIT'] = ('ADU', 'FLXSCALE applied' if have_fscale
+                          else 'no flux scaling')
+            h['EXPTIME'] = (float(np.nanmean(tab['exptime'][exps])),
+                            '[s] mean exposure of the inputs')
+            if np.isfinite(gain):
+                h['GAIN'] = (gain * nexp, '[e-/ADU] median gain x NCOMBINE')
+        h['TEXPTIME'] = (texp, '[s] summed exposure of the inputs')
+        h['NCOMBINE'] = (nexp, 'Number of exposures combined')
+        h['NINPUT'] = (len(tab), 'Number of input chip images')
+        sat = tab['saturate'] * tab['flxscale']
+        if np.any(np.isfinite(sat)):
+            h['SATURATE'] = (float(np.nanmin(sat)),
+                             'Lowest input SATURATE x FLXSCALE (approx.)')
+        if 'RDNOISE' in h:
+            del h['RDNOISE']
+        if len(mjd):
+            h['MJD-OBS'] = (float(mjd.min()), 'Start of first exposure')
+            h['DATE-OBS'] = (_Time(mjd.min(), format='mjd').isot,
+                             'Start of first exposure')
+            h['MJD-END'] = (float(mjd.max()), 'Start of last exposure')
+        # Provenance
+        h['LBCGOVER'] = (getattr(LBCgo, '__version__', 'unknown'),
+                         'LBCgo version')
+        commit = _lbcgo_commit()
+        if commit:
+            h['LBCGOCOM'] = (commit, 'LBCgo git commit')
+        h['SWCOMBIN'] = (settings.get('combine_type', ''), 'SWarp COMBINE_TYPE')
+        if settings.get('combine_type') == 'CLIPPED':
+            h['SWCLIPSG'] = (settings.get('clip_sigma'), 'SWarp CLIP_SIGMA')
+            h['SWCLIPAF'] = (settings.get('clip_ampfrac'), 'SWarp CLIP_AMPFRAC')
+        h['SWSUBBCK'] = (bool(settings.get('subtract_back')),
+                         'SWarp SUBTRACT_BACK')
+        if settings.get('subtract_back'):
+            h['SWBACKSZ'] = (int(settings.get('back_size')),
+                             '[pix] SWarp BACK_SIZE')
+            h['SWBACKFS'] = (int(_config_value(configfile, 'BACK_FILTERSIZE',
+                                               3)),
+                             '[meshes] SWarp BACK_FILTERSIZE')
+        h['SWRESAMP'] = (_config_value(configfile, 'RESAMPLING_TYPE', ''),
+                         'SWarp RESAMPLING_TYPE')
+        h['SWWEIGHT'] = (bool(settings.get('use_weight')),
+                         'Weight maps used (MAP_WEIGHT)')
+        h['SWFSCALE'] = (bool(have_fscale), 'FLXSCALE from SCAMP applied')
+        if xml_file:
+            with open(xml_file, errors='replace') as fh:
+                m = re.search(r'name="Version"[^>]*value="([^"]+)"', fh.read())
+            if m:
+                h['SWVERS'] = (m.group(1), 'SWarp version')
+        qa_file = os.path.join(os.path.dirname(os.path.abspath(inputfiles[0])),
+                               'astrometry_qa.ecsv')
+        if os.path.exists(qa_file):
+            qa = Table.read(qa_file)
+            h['ASTRRMS1'] = (float(np.nanmedian(qa['ref_rms_x'])),
+                             '[arcsec] median SCAMP rms vs ref., axis 1')
+            h['ASTRRMS2'] = (float(np.nanmedian(qa['ref_rms_y'])),
+                             '[arcsec] median SCAMP rms vs ref., axis 2')
+            h['ASTRNBAD'] = (int(np.sum(qa['bad'])),
+                             'Chip solutions flagged by SCAMP/chip QA')
+            if 'match_rms' in qa.colnames and np.any(np.isfinite(qa['match_rms'])):
+                h['ASTCHRMS'] = (float(np.nanmax(qa['match_rms'])),
+                                 '[arcsec] worst per-chip rms vs ref. stars')
+                h['ASTCHMIN'] = (int(np.min(qa['n_match'])),
+                                 'Fewest ref. stars matched on a chip')
+            for key, meta, comment in [
+                    ('ASTREFCT', 'astref_catalog', 'Astrometric reference'),
+                    ('ASTREFEP', 'refcat_epoch', '[yr] epoch of ref. positions'),
+                    ('ASTREFSV', 'refcat_service', 'Gaia service queried'),
+                    ('SCAMPVER', 'scamp_version', 'SCAMP version')]:
+                if qa.meta.get(meta) is not None:
+                    h[key] = (qa.meta[meta], comment)
+        h.add_history('LBCgo: header units/provenance set by _finalize_mosaic; '
+                      'inputs in {0}'.format(os.path.basename(
+                          os.path.splitext(output_filename)[0] + '.inputs.ecsv')))
+    if verbose:
+        print('Mosaic {0}: BUNIT {1}, TEXPTIME {2:.1f} s, NCOMBINE {3}'.format(
+            os.path.basename(output_filename),
+            'ADU/s' if per_second else 'ADU', texp, nexp))
 
 # def go_imagequality(inputfile,
 #                 configfile=None,
@@ -1026,7 +1508,7 @@ def go_register(filter_directories,
                 do_scamp=True,
                 do_swarp=True,
                 astrometric_catalog='GAIA-DR3',
-                scamp_iterations = 3,
+                scamp_iterations = 4,
                 sextractor_args = None,
                 scamp_joint = True,
                 scamp_args = None,
@@ -1069,7 +1551,7 @@ def go_register(filter_directories,
     scamp_iterations : int, optional
         Number of SCAMP iterations for astrometric solution refinement.
         More iterations improve precision but increase processing time.
-        Minimum of 2 recommended. Default: 3
+        Minimum of 2 recommended. Default: 4
     sextractor_args : dict or None, optional
         Extra keyword arguments passed to :func:`go_sextractor` (e.g.
         ``dict(detect_thresh=3, back_size=64, use_weight=False)``).

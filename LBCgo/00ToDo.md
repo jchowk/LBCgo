@@ -25,3 +25,9 @@
 - [ ] Consider Claude's notes on potential concerns:
 ## Design limitations documented in tests (not bugs, but worth knowing)
 * `make_flatfield` has a hardcoded normalization section data[500:1500, 2000:2500] designed for full 2048×4612 LBC chips — returns empty on any smaller array. The 8 make_flatfield tests still pass (they check structure, not values); the 3 go_flatfield tests use a synthetic master flat to work around this.
+- [ ] SCAMP schedule (PR #30 follow-up): `MOSAIC_TYPE LOOSE` in every iteration was chosen on one real field (J1619+3342 LBCR i/r, LBCB g/U, 2013+2014), where `FIX_FOCALPLANE` lost whole chips. Before treating it as settled:
+  - Run LOOSE vs FIX_FOCALPLANE (and the hybrid) on further real fields (other epochs, star densities, dither patterns) with the per-chip QA, to find the failure scale of each.
+  - Test a lower `DISTORT_DEGREES` after the first pass (reviewer's question) on real data. The synthetic field has no distortion, so it can't answer this.
+  - Give the synthetic test field distortion and non-rigidity between exposures, so it can show the real-data failure mode.
+  - Synthetic spread to compare against (SCAMP 2.15, seeds 1-8): LOOSE per-chip rms up to 0.037", old schedule up to 0.025".
+- [ ] Background mesh default: `BACK_SIZE 1024` keeps extended light but leaves flat-field residuals (~0.5% of sky, arcminute structure with steps at chip edges) in the mosaic. Consider a moderate default (256 or 512, which tile the chips), a masked focal-plane sky model (`register/sky.py`), and an illumination correction. Keep stars (photometric response) and sky (additive) separate.

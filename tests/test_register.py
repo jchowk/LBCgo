@@ -8,11 +8,30 @@ shutil.which is mocked to control binary-presence checks.
 
 import pytest
 import numpy as np
+from astropy.io import fits
 from astropy.table import Table
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
-from conftest import write_lbc_file, NX_SCIENCE
+from conftest import write_lbc_file, NX_SCIENCE, NY
+
+
+@pytest.fixture(autouse=True)
+def no_env_tools(monkeypatch, tmp_path_factory):
+    """Tool lookup sees only the mocked PATH, not the real env binaries."""
+    empty = str(tmp_path_factory.mktemp('empty_bin'))
+    monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: empty)
+
+
+@pytest.fixture(autouse=True)
+def no_gaia_query(monkeypatch):
+    """Never query the Gaia archive in these tests: go_scamp_joint's local
+    reference catalog is replaced by a stub file in the catalog directory."""
+    def fake_build(chip_files, directory, **kw):
+        path = Path(directory) / 'refcat_gaiadr3.ldac'
+        path.write_bytes(b'stub')
+        return str(path)
+    monkeypatch.setattr('LBCgo.refcat.build_scamp_refcat', fake_build)
 
 
 # ---------------------------------------------------------------------------
@@ -84,7 +103,7 @@ def test_sextractor_calls_popen(tmp_path):
         go_sextractor(str(f), verbose=False)
     assert mp.called, "Popen was not called"
     cmd = mp.call_args[0][0]   # shlex.split result
-    assert cmd[0] == 'sex', f"Expected command 'sex', got '{cmd[0]}'"
+    assert Path(cmd[0]).name == 'sex', f"Expected command 'sex', got '{cmd[0]}'"
 
 
 def test_sextractor_catalog_name_in_command(tmp_path):
@@ -400,14 +419,14 @@ def test_sextractor_accepts_source_extractor_name(tmp_path):
     """Debian/Ubuntu install the binary as 'source-extractor'."""
     only = lambda n: '/usr/bin/source-extractor' if n == 'source-extractor' else None
     cmd = _run_sextractor(tmp_path, which=only)
-    assert cmd[0] == 'source-extractor'
+    assert Path(cmd[0]).name == 'source-extractor'
 
 
 def test_find_astromatic_tool_alternate_names():
     from LBCgo.lbcregister import find_astromatic_tool
     with patch('shutil.which',
                side_effect=lambda n: '/x/SWarp' if n == 'SWarp' else None):
-        assert find_astromatic_tool('swarp') == 'SWarp'
+        assert find_astromatic_tool('swarp') == '/x/SWarp'
     with patch('shutil.which', return_value=None):
         assert find_astromatic_tool('scamp') is None
 
@@ -571,15 +590,20 @@ def test_qa_flags_missing_reference_match(tmp_path, monkeypatch):
     assert all(qa['reason'] == 'no_ref_match')
 
 
-def _joint_setup(tmp_path, n_exp=2, chips=(1, 2)):
+def _joint_setup(tmp_path, n_exp=2, chips=(1, 2), mjd_obs=59945.25):
+    """Chip images + catalogs for go_scamp_joint. `mjd_obs` goes into
+    every chip's primary header as MJD-OBS (None: leave it out)."""
     from conftest import write_lbc_file
     files = []
     for k in range(n_exp):
         for chip in chips:
             name = f'lbcb.20230101.00000{k}_{chip}.fits'
-            write_lbc_file(tmp_path, name, imagetyp='object',
-                           filter_name='g-SLOAN', object_name='X',
-                           nx=NX_SCIENCE)
+            path = write_lbc_file(tmp_path, name, imagetyp='object',
+                                  filter_name='g-SLOAN', object_name='X',
+                                  nx=NX_SCIENCE)
+            if mjd_obs is not None:
+                with fits.open(path, mode='update') as hdul:
+                    hdul[0].header['MJD-OBS'] = mjd_obs
             _write_ldac(tmp_path / name.replace('.fits', '.cat'), 4, chip)
             files.append(str(tmp_path / name))
     return files
@@ -605,7 +629,7 @@ def test_joint_scamp_single_run_per_iteration(tmp_path):
     assert mp.call_count == 3
     cmds = [c[0][0] for c in mp.call_args_list]
     assert [_opt(c, '-MOSAIC_TYPE') for c in cmds] == \
-        ['LOOSE', 'FIX_FOCALPLANE', 'FIX_FOCALPLANE']
+        ['LOOSE', 'LOOSE', 'LOOSE']
     for c in cmds:
         assert sum(a.endswith('_exp.cat') for a in c) == 2
         assert _opt(c, '-STABILITY_TYPE') == 'INSTRUMENT'
@@ -666,7 +690,7 @@ def test_scamp_legacy_passes_mosaic_type(tmp_path):
                return_value=make_mock_votable()):
         go_scamp(str(tmp_path / 'test_1.fits'), num_iterations=3, verbose=False)
     mos = [_opt(c[0][0], '-MOSAIC_TYPE') for c in mp.call_args_list]
-    assert mos == ['LOOSE', 'FIX_FOCALPLANE', 'FIX_FOCALPLANE']
+    assert mos == ['LOOSE', 'LOOSE', 'LOOSE']
 
 
 # ---------------------------------------------------------------------------
@@ -757,6 +781,22 @@ def test_swarp_nonzero_exit_raises(tmp_path):
             go_swarp([str(f)], verbose=False)
 
 
+def _fake_swarp(cmd, **kw):
+    """Stand-in for SWarp: write a small valid mosaic, weight and XML where
+    the command says."""
+    for flag in ('-IMAGEOUT_NAME', '-WEIGHTOUT_NAME'):
+        hdr = fits.Header()
+        for k, v in [('EXPTIME', 200.0), ('GAIN', 1.75), ('RDNOISE', 11.0),
+                     ('SATURATE', 65536.0)]:
+            hdr[k] = v
+        fits.PrimaryHDU(np.zeros((4, 4), 'f4'), hdr).writeto(
+            cmd[cmd.index(flag) + 1], overwrite=True)
+    if '-XML_NAME' in cmd:
+        Path(cmd[cmd.index('-XML_NAME') + 1]).write_text(
+            '<PARAM name="Version" datatype="char" value="2.41.5"/>')
+    return make_mock_process()
+
+
 def test_swarp_stages_paths_with_spaces(tmp_path):
     spaced = tmp_path / 'with space'
     spaced.mkdir()
@@ -769,20 +809,18 @@ def test_swarp_stages_paths_with_spaces(tmp_path):
     out = {}
 
     def fake_popen(cmd, **kw):
-        # Pretend SWarp wrote its products where it was told to
-        for flag in ('-IMAGEOUT_NAME', '-WEIGHTOUT_NAME'):
-            open(cmd[cmd.index(flag) + 1], 'wb').close()
         out['cmd'], out['kw'] = cmd, kw
-        return make_mock_process()
+        return _fake_swarp(cmd)
 
     with patch('shutil.which', return_value='/usr/bin/swarp'), \
-         patch('LBCgo.lbcregister.Popen', side_effect=fake_popen), \
-         patch('astropy.io.fits.setval'):
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_popen):
         go_swarp([str(f)], configfile=str(conf), verbose=False)
     assert out['kw']['cwd'] is not None
     assert not any(' ' in c for c in out['cmd'])
-    assert (tmp_path / 'NGC891.g.mos.fits').exists()
-    assert (tmp_path / 'NGC891.g.mos.weight.fits').exists()
+    # Products land next to the inputs (item 8), XML brought out of staging
+    for name in ('NGC891.g.mos.fits', 'NGC891.g.mos.weight.fits',
+                 'NGC891.g.mos.swarp.xml', 'NGC891.g.mos.inputs.ecsv'):
+        assert (spaced / name).exists(), name
 
 
 def test_register_forwards_swarp_args(tmp_path):
@@ -794,3 +832,359 @@ def test_register_forwards_swarp_args(tmp_path):
                     do_scamp=False, swarp_args=dict(combine_type='MEDIAN'),
                     verbose=False)
     assert gs.call_args[1]['combine_type'] == 'MEDIAN'
+
+
+# ---------------------------------------------------------------------------
+# Epoch guard: no proper-motion propagation to a missing/bogus epoch (A5)
+# ---------------------------------------------------------------------------
+
+def _scamp_epoch_type(files):
+    """Run go_scamp_joint with SCAMP mocked; return ASTREFEPOCH_TYPE used."""
+    from LBCgo.lbcregister import go_scamp_joint
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            head = cat.replace('.cat', '.head')
+            (Path(kw['cwd']) / head).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        go_scamp_joint(files, num_iterations=2, verbose=False, qa_file=None)
+    return {_opt(c[0][0], '-ASTREFEPOCH_TYPE') for c in mp.call_args_list}
+
+
+def test_joint_scamp_valid_epoch_keeps_fields_average(tmp_path):
+    files = _joint_setup(tmp_path, n_exp=2, mjd_obs=56449.39)
+    assert _scamp_epoch_type(files) == {'FIELDS_AVERAGE'}
+
+
+@pytest.mark.parametrize('mjd_obs', [None, 0.0, -678941.0, 99999.0])
+def test_joint_scamp_bad_epoch_disables_propagation(tmp_path, mjd_obs):
+    """Missing, zero (SCAMP's epoch 0.0), pre-LBC or future MJD-OBS: warn
+    and use ASTREFEPOCH_TYPE ORIGINAL (no proper-motion propagation)."""
+    from LBCgo.exceptions import LBCgoWarning
+    files = _joint_setup(tmp_path, n_exp=2, mjd_obs=mjd_obs)
+    with pytest.warns(LBCgoWarning, match='implausible MJD-OBS'):
+        assert _scamp_epoch_type(files) == {'ORIGINAL'}
+
+
+def test_check_field_epochs_flags_only_bad_chips(tmp_path):
+    from LBCgo.lbcregister import check_field_epochs
+    files = _joint_setup(tmp_path, n_exp=1, mjd_obs=56837.32)
+    with fits.open(files[1], mode='update') as hdul:
+        hdul[0].header['MJD-OBS'] = 0.0
+    assert check_field_epochs(files) == [files[1]]
+
+
+def test_joint_scamp_uses_local_gaia_file(tmp_path):
+    """GAIA-DR3 goes to SCAMP as a local file (VizieR's viz-bin is gone)."""
+    from LBCgo.lbcregister import go_scamp_joint
+    files = _joint_setup(tmp_path, n_exp=1)
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            (Path(kw['cwd']) / cat.replace('.cat', '.head')).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        go_scamp_joint(files, num_iterations=2, verbose=False, qa_file=None)
+    for c in mp.call_args_list:
+        cmd = c[0][0]
+        assert _opt(cmd, '-ASTREF_CATALOG') == 'FILE'
+        assert _opt(cmd, '-ASTREFCAT_NAME') == 'refcat_gaiadr3.ldac'
+
+
+def test_joint_scamp_server_catalog_when_local_refcat_off(tmp_path):
+    from LBCgo.lbcregister import go_scamp_joint
+    files = _joint_setup(tmp_path, n_exp=1)
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            (Path(kw['cwd']) / cat.replace('.cat', '.head')).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        go_scamp_joint(files, num_iterations=2, verbose=False, qa_file=None,
+                       local_refcat=False)
+    cmd = mp.call_args_list[0][0][0]
+    assert _opt(cmd, '-ASTREF_CATALOG') == 'GAIA-DR3'
+    assert '-ASTREFCAT_NAME' not in cmd
+
+
+# ---------------------------------------------------------------------------
+# Mosaic header units / provenance and output location (testbed items 8, 10)
+# ---------------------------------------------------------------------------
+
+def _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=True, nexp=2):
+    """Chip images (+ .head with FLXSCALE, + weight with GAIN) for go_swarp."""
+    files = []
+    for k in range(nexp):
+        for chip in (1, 2):
+            name = f'lbcr.2013060{k}.000000_{chip}.fits'
+            f = write_lbc_file(tmp_path, name, imagetyp='object',
+                               filter_name='i-SLOAN', object_name='J1619+3342',
+                               nx=NX_SCIENCE, exptime=exptime)
+            with fits.open(f, mode='update') as h:
+                h[0].header['MJD-OBS'] = 56449.0 + k
+                h[0].header['SATURATE'] = 60000.0
+            fs = (1.0 / exptime) * (1 + 0.02 * k) if fscale_per_s else 1.0 + 0.02 * k
+            (tmp_path / name.replace('.fits', '.head')).write_text(
+                fits.Card('FLXSCALE', fs, 'flux scale').image + '\n' +
+                'END'.ljust(80) + '\n')
+            w = fits.PrimaryHDU(np.ones((NY, NX_SCIENCE), 'f4'))
+            w.header['GAIN'] = 1.8 + 0.1 * chip
+            w.writeto(tmp_path / name.replace('.fits', '.weight.fits'))
+            files.append(str(f))
+    return files
+
+
+def _run_swarp(files, **kw):
+    from LBCgo.lbcregister import go_swarp
+    with patch('shutil.which', return_value='/usr/bin/swarp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=_fake_swarp) as mp:
+        go_swarp(files, verbose=False, **kw)
+    return mp.call_args[0][0]
+
+
+def test_swarp_writes_mosaic_next_to_inputs(tmp_path, monkeypatch):
+    d = tmp_path / 'combined' / 'i-SLOAN'
+    d.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)               # cwd is NOT the input dir
+    files = _mosaic_inputs(d)
+    cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    assert (d / 'J1619+3342.i.mos.fits').exists()
+    assert (d / 'J1619+3342.i.mos.weight.fits').exists()
+    assert (d / 'J1619+3342.i.mos.swarp.xml').exists()
+    assert not (tmp_path / 'J1619+3342.i.mos.fits').exists()
+
+
+def test_mosaic_header_per_second_units(tmp_path):
+    files = _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=True)
+    (tmp_path / 'swarp.conf').write_text('BACK_FILTERSIZE 3\n'
+                                         'RESAMPLING_TYPE LANCZOS3\n')
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    assert h['BUNIT'] == 'ADU/s'
+    assert h['EXPTIME'] == 1.0
+    assert h['TEXPTIME'] == pytest.approx(400.0)        # 2 exposures
+    assert h['NCOMBINE'] == 2 and h['NINPUT'] == 4
+    # median gain of (1.9, 2.0, 1.9, 2.0) x TEXPTIME
+    assert h['GAIN'] == pytest.approx(1.95 * 400.0)
+    # lowest SATURATE x FLXSCALE = 60000 / 200
+    assert h['SATURATE'] == pytest.approx(300.0)
+    assert 'RDNOISE' not in h
+    assert h['MJD-OBS'] == 56449.0 and h['MJD-END'] == 56450.0
+    assert h['SWCOMBIN'] == 'CLIPPED' and h['SWBACKSZ'] == 1024
+    assert h['SWBACKFS'] == 3 and h['SWRESAMP'] == 'LANCZOS3'
+    assert h['SWVERS'] == '2.41.5' and h['SWFSCALE']
+    assert 'LBCGOVER' in h
+    t = Table.read(tmp_path / 'J1619+3342.i.mos.inputs.ecsv')
+    assert len(t) == 4 and set(t['chip']) == {1, 2}
+    np.testing.assert_allclose(sorted(set(t['flxscale'])),
+                               [1 / 200., 1.02 / 200.])
+
+
+def test_mosaic_header_adu_without_per_second_scaling(tmp_path):
+    files = _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=False)
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+               use_fscale=False)
+    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    assert h['BUNIT'] == 'ADU'
+    assert h['EXPTIME'] == pytest.approx(200.0)
+    assert h['GAIN'] == pytest.approx(1.95 * 2)          # x NCOMBINE
+    assert h['SATURATE'] == pytest.approx(60000.0)
+    assert not h['SWFSCALE']
+
+
+def test_mosaic_header_astrometry_provenance(tmp_path):
+    files = _mosaic_inputs(tmp_path)
+    qa = Table({'ref_rms_x': [0.03, 0.04], 'ref_rms_y': [0.02, 0.05],
+                'bad': [False, True]})
+    qa.meta.update(astref_catalog='GAIA-DR3', refcat_epoch=2013.96,
+                   refcat_service='GAVO', scamp_version='2.15.0')
+    qa.write(tmp_path / 'astrometry_qa.ecsv')
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    assert h['ASTRRMS1'] == pytest.approx(0.035)
+    assert h['ASTRNBAD'] == 1
+    assert h['ASTREFEP'] == pytest.approx(2013.96)
+    assert h['ASTREFSV'] == 'GAVO' and h['SCAMPVER'] == '2.15.0'
+
+
+# ---------------------------------------------------------------------------
+# Tool lookup: the running env's binaries before PATH (testbed item 12)
+# ---------------------------------------------------------------------------
+
+def _fake_bin(directory, name):
+    exe = Path(directory) / name
+    exe.write_text('#!/bin/sh\n')
+    exe.chmod(0o755)
+    return str(exe)
+
+
+def test_find_tool_prefers_env_bin_over_path(tmp_path, monkeypatch):
+    from LBCgo.lbcregister import find_astromatic_tool
+    env_bin = tmp_path / 'envbin'
+    env_bin.mkdir()
+    mine = _fake_bin(env_bin, 'swarp')
+    monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: str(env_bin))
+    with patch('shutil.which', return_value='/other/env/bin/swarp'):
+        assert find_astromatic_tool('swarp') == mine
+
+
+def test_find_tool_falls_back_to_path_absolute(tmp_path, monkeypatch):
+    from LBCgo.lbcregister import find_astromatic_tool
+    with patch('shutil.which',
+               side_effect=lambda n: '/usr/local/bin/scamp' if n == 'scamp'
+               else None):
+        assert find_astromatic_tool('scamp') == '/usr/local/bin/scamp'
+
+
+def test_find_tool_ignores_non_executable_env_file(tmp_path, monkeypatch):
+    from LBCgo.lbcregister import find_astromatic_tool
+    env_bin = tmp_path / 'envbin'
+    env_bin.mkdir()
+    (env_bin / 'scamp').write_text('not executable')
+    monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: str(env_bin))
+    with patch('shutil.which', return_value=None):
+        assert find_astromatic_tool('scamp') is None
+
+
+# ---------------------------------------------------------------------------
+# SCAMP iteration schedule and per-chip astrometric QA (testbed item 15)
+# ---------------------------------------------------------------------------
+
+def test_scamp_iterations_after_first_share_tolerances():
+    """Later iterations keep iteration 2's tolerances (tighter ones sent
+    LBCB chip 4 to wrong matches)."""
+    from LBCgo.lbcregister import scamp_iteration_settings
+    first = scamp_iteration_settings(0)
+    later = [scamp_iteration_settings(i) for i in range(1, 6)]
+    assert first['aheader_suffix'] == '.ahead'
+    assert float(first['position_maxerr']) > float(later[0]['position_maxerr'])
+    assert all(s == later[0] for s in later)
+    assert all(s['mosaic_type'] == 'LOOSE' for s in [first] + later)
+    assert later[0]['position_maxerr'] == '0.1'
+    assert later[0]['crossid_radius'] == '5.0'
+
+
+def _qa_chip(directory, name, ra0, dec0, head_shift_arcsec=0.0, nstar=40,
+             seed=0, pv=False):
+    """A chip image (TAN WCS in PC form), its SExtractor-like catalog of
+    `nstar` stars, a reference table of the same stars, and a SCAMP-like
+    .head (CD form) offset by `head_shift_arcsec` in Dec."""
+    from astropy.wcs import WCS
+    rng = np.random.default_rng(seed)
+    nx, ny = 400, 800
+    scale = 0.224 / 3600
+    hdr = fits.Header()
+    hdr['CTYPE1'], hdr['CTYPE2'] = 'RA---TAN', 'DEC--TAN'
+    hdr['CRVAL1'], hdr['CRVAL2'] = ra0, dec0
+    hdr['CRPIX1'], hdr['CRPIX2'] = nx / 2, ny / 2
+    hdr['PC1_1'], hdr['PC2_2'] = -scale, scale
+    hdr['CDELT1'], hdr['CDELT2'] = 1.0, 1.0
+    path = Path(directory) / name
+    fits.HDUList([fits.PrimaryHDU(),
+                  fits.ImageHDU(np.zeros((ny, nx), 'f4'), hdr)]).writeto(path)
+    x = rng.uniform(20, nx - 20, nstar)
+    y = rng.uniform(20, ny - 20, nstar)
+    sky = WCS(hdr).pixel_to_world(x, y)
+    cat = fits.BinTableHDU.from_columns(
+        [fits.Column(name='XWIN_IMAGE', format='D', array=x + 1),
+         fits.Column(name='YWIN_IMAGE', format='D', array=y + 1),
+         fits.Column(name='FLAGS', format='I', array=np.zeros(nstar, int)),
+         fits.Column(name='MAGERR_AUTO', format='E',
+                     array=np.full(nstar, 0.01))], name='LDAC_OBJECTS')
+    fits.HDUList([fits.PrimaryHDU(), cat]).writeto(
+        str(path).replace('.fits', '.cat'))
+    cards = [('CRVAL1', ra0), ('CRVAL2', dec0 - head_shift_arcsec / 3600),
+             ('CRPIX1', nx / 2), ('CRPIX2', ny / 2), ('CD1_1', -scale),
+             ('CD1_2', 0.0), ('CD2_1', 0.0), ('CD2_2', scale)]
+    if pv:
+        cards += [('PV1_1', 1.0), ('PV2_1', 1.0)]
+    Path(str(path).replace('.fits', '.head')).write_text(
+        ''.join(fits.Card(k, v).image + '\n' for k, v in cards) +
+        'END'.ljust(80) + '\n')
+    return str(path), sky
+
+
+def _refcat_from(sky, path):
+    from LBCgo.refcat import write_scamp_refcat
+    t = Table({'ra': sky.ra.deg, 'dec': sky.dec.deg,
+               'ra_error': np.full(len(sky), 0.1),
+               'dec_error': np.full(len(sky), 0.1),
+               'pmra': np.zeros(len(sky)), 'pmdec': np.zeros(len(sky)),
+               'pmra_error': np.full(len(sky), 0.1),
+               'pmdec_error': np.full(len(sky), 0.1),
+               'phot_g_mean_mag': np.full(len(sky), 18.0),
+               'phot_g_mean_flux_over_error': np.full(len(sky), 500.)})
+    return write_scamp_refcat(t, str(path))
+
+
+def test_wcs_from_head_uses_head_and_pv(tmp_path):
+    """The .head's CD/CRVAL replace the image WCS, and its PV terms are
+    applied (TAN + PV read as TPV): a PV1_0 of 2" shifts positions by 2"."""
+    from LBCgo.lbcregister import wcs_from_head
+    f, sky = _qa_chip(tmp_path, 'e_1.fits', 244.8, 33.7, pv=True,
+                      head_shift_arcsec=3.0)
+    w = wcs_from_head(f)
+    assert w.wcs.has_cd()
+    c0 = w.pixel_to_world(199, 399)      # CRPIX (1-based) = 200, 400
+    # .head CRVAL2 is 3" south of the image header's
+    assert c0.dec.deg == pytest.approx(33.7 - 3.0 / 3600, abs=1e-7)
+    head = Path(f.replace('.fits', '.head'))
+    head.write_text(fits.Card('PV1_0', 2.0 / 3600).image + '\n' +
+                    head.read_text())
+    c1 = wcs_from_head(f).pixel_to_world(199, 399)
+    assert c0.separation(c1).arcsec == pytest.approx(2.0, abs=0.01)
+
+
+def test_chip_qa_flags_runaway_chip(tmp_path):
+    """A chip whose .head is 20" off matches no reference stars and is
+    flagged; the good chips of the exposure are not."""
+    from LBCgo.lbcregister import chip_astrometry_qa
+    from astropy.coordinates import SkyCoord
+    chips, skies = [], []
+    for chip, (ra, shift) in enumerate([(244.80, 0.0), (244.83, 0.0),
+                                        (244.86, 0.0), (244.89, 20.0)],
+                                       start=1):
+        f, sky = _qa_chip(tmp_path, f'lbcb.20140629.075810_{chip}.fits', ra,
+                          33.7, head_shift_arcsec=shift, seed=chip)
+        chips.append(f); skies.append(sky)
+    ref = _refcat_from(SkyCoord(np.concatenate([s.ra.deg for s in skies]),
+                                np.concatenate([s.dec.deg for s in skies]),
+                                unit='deg'), tmp_path / 'ref.ldac')
+    qa = chip_astrometry_qa(chips, ref)
+    qa.sort('chip')
+    assert list(qa['n_match'][:3]) == [40, 40, 40]
+    assert np.all(qa['match_rms'][:3] < 0.01)
+    assert qa['n_match'][3] == 0
+    assert list(qa['chip_bad']) == [False, False, False, True]
+    assert 'few_matches' in qa['chip_reason'][3]
+
+
+def test_merge_chip_qa_folds_flags(tmp_path):
+    from LBCgo.lbcregister import merge_chip_qa
+    qa = Table({'exposure': ['e', 'e'], 'chip': [1, 4],
+                'bad': [False, False], 'reason': ['', '']})
+    chip_qa = Table({'exposure': ['e', 'e'], 'chip': [1, 4],
+                     'n_match': [180, 1], 'match_rms': [0.05, 0.4],
+                     'match_dra': [0.0, 20.0], 'match_ddec': [0.0, -5.0],
+                     'chip_bad': [False, True],
+                     'chip_reason': ['', 'few_matches,match_rms']})
+    out = merge_chip_qa(qa, chip_qa)
+    assert list(out['bad']) == [False, True]
+    assert out['reason'][1] == 'few_matches,match_rms'
+    assert list(out['n_match']) == [180, 1]

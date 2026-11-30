@@ -106,7 +106,10 @@ SCAMP 2.15.0 (conda-forge); the 2.14.1 binary in `/usr/local/bin` is broken
       (`LDAC_IMHEAD`, `LDAC_OBJECTS`) pairs in chip order (astropy `fits`);
       written as `<base>_exp.cat`.
 - [x] Run SCAMP **once** on all exposure catalogs of the filter directory:
-      iteration 1 `MOSAIC_TYPE LOOSE`, later `FIX_FOCALPLANE`;
+      `MOSAIC_TYPE LOOSE` in every iteration (changed 2026-11-30 from
+      "iteration 1 `LOOSE`, later `FIX_FOCALPLANE`": on J1619+3342 LBCR
+      i-band `FIX_FOCALPLANE` raised the internal rms from ~0.03″ to
+      0.3–0.7″; see the J1619 testbed issue log);
       `STABILITY_TYPE INSTRUMENT`; `ASTRINSTRU_KEY FILTER` (drop CFHT's
       `QRUNID`); `-MOSAIC_TYPE` restored (also in the per-chip `go_scamp`);
       the no-op `replace()` deleted (`astrometric_method` is ignored, kept for

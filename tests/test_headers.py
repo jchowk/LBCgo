@@ -223,3 +223,35 @@ def test_targetdirs_object_name_with_plus(work_dir):
         ic, image_directory=str(work_dir) + '/', verbose=False)
     assert (work_dir / 'J1419+4207-a' / 'g-SLOAN' / name).is_file()
     assert len(fltr_dirs) == 1
+
+
+# ---------------------------------------------------------------------------
+# MJD-OBS / DATE-OBS from LBC's MJD_OBS / DATE_OBS (A5)
+# ---------------------------------------------------------------------------
+
+def test_add_standard_obs_keywords_copies_underscore_values():
+    from LBCgo.headers import add_standard_obs_keywords
+    hdr = fits.Header({'MJD_OBS': 56449.39337,
+                       'DATE_OBS': '2013-06-06T09:26:27.183'})
+    added = add_standard_obs_keywords(hdr)
+    assert set(added) == {'MJD-OBS', 'DATE-OBS'}
+    assert hdr['MJD-OBS'] == 56449.39337
+    assert hdr['DATE-OBS'] == '2013-06-06T09:26:27.183'
+
+
+def test_add_standard_obs_keywords_uses_fallback_and_keeps_existing():
+    from LBCgo.headers import add_standard_obs_keywords
+    primary = fits.Header({'MJD_OBS': 56837.32478,
+                           'DATE_OBS': '2014-06-29T07:47:41.333'})
+    hdr = fits.Header({'DATE-OBS': '2014-06-29T07:47:41.000'})
+    added = add_standard_obs_keywords(hdr, fallback=primary)
+    assert added == ['MJD-OBS']
+    assert hdr['MJD-OBS'] == 56837.32478
+    assert hdr['DATE-OBS'] == '2014-06-29T07:47:41.000'   # untouched
+
+
+def test_add_standard_obs_keywords_nothing_available():
+    from LBCgo.headers import add_standard_obs_keywords
+    hdr = fits.Header({'OBJECT': 'X'})
+    assert add_standard_obs_keywords(hdr) == []
+    assert 'MJD-OBS' not in hdr
