@@ -312,3 +312,166 @@ def test_go_flat_moves_input_to_data_dir(overscan_files):
     # Original overscan file should no longer be in over_dir
     assert not Path(over_dir + over_name).exists(), \
         f"{over_name} should have been moved to data/"
+
+
+# ---------------------------------------------------------------------------
+# Mosaic-wide flat normalization: the relative response of the chips is kept
+# in the master flat and divided out of the science frames.
+# ---------------------------------------------------------------------------
+
+# Relative sensitivity of chips 1-4 (QE x 1/gain), similar to LBCB g-SLOAN
+CHIP_RATIO = np.array([0.86, 1.00, 0.94, 0.95])
+OVERSCAN = 50.0
+
+
+def _write_scaled_frames(raw_dir, names, levels, imagetyp, object_name,
+                         lbcobnam, ratio=CHIP_RATIO, noise=1e-3, seed=7):
+    """Raw frames whose chip k has signal level * ratio[k] (+ overscan).
+
+    A pixel-scale pattern common to all chips is included so that the flat
+    has structure as well as a chip-to-chip level.
+    """
+    rng = np.random.default_rng(seed)
+    ny, nx = 50, 80
+    pattern = (0.95 + 0.1 * (np.arange(nx) / (nx - 1)))[None, :] \
+        * np.ones((ny, 1))
+    paths = []
+    for name, level in zip(names, levels):
+        p = write_lbc_file(raw_dir, name, imagetyp=imagetyp,
+                           filter_name='g-SLOAN', object_name=object_name,
+                           lbcobnam=lbcobnam, pixel_value=level)
+        with fits.open(p, mode='update') as hdul:
+            for chip in range(1, N_CHIPS + 1):
+                data = hdul[chip].data
+                signal = level * ratio[chip - 1] * pattern
+                data[:, :nx] = OVERSCAN + signal * \
+                    (1 + noise * rng.standard_normal((ny, nx)))
+                data[:, nx:] = OVERSCAN
+        paths.append(p)
+    return paths, pattern
+
+
+def _make_mosaic_flat(work_dir, raw_dir, ratio=CHIP_RATIO, levels=None):
+    from LBCgo.headers import HeaderCollection
+    from LBCgo.lbcproc import make_flatfield
+    levels = levels or [10000., 20000., 30000.]
+    names = [f'lbcb.20230101.00060{i}.fits' for i in range(1, len(levels) + 1)]
+    _, pattern = _write_scaled_frames(raw_dir, names, levels, 'flat',
+                                      'SkyFlat', 'SkyFlat', ratio=ratio)
+    ic = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    make_flatfield(ic, filter_name='g-SLOAN',
+                   image_directory=str(work_dir) + '/',
+                   raw_directory=str(raw_dir) + '/', verbose=False)
+    return work_dir / 'flat.g-SLOAN.fits', pattern
+
+
+def test_make_flat_keeps_relative_chip_response(work_dir, raw_dir):
+    """Master flat chips sit at their relative sensitivity, chip 2 at ~1."""
+    from LBCgo.lbcproc import flat_norm_section
+    flat_path, pattern = _make_mosaic_flat(work_dir, raw_dir)
+    box = flat_norm_section(pattern.shape)
+    with fits.open(flat_path) as hdul:
+        hdr = hdul[0].header
+        assert hdr['FLATNORM'] == 'MOSAIC'
+        assert hdr['FLATREF'] == 2
+        assert hdr['NCOMBINE'] == 3
+        for chip in range(1, N_CHIPS + 1):
+            level = hdul[chip].data[box].mean() / pattern[box].mean()
+            assert level == pytest.approx(CHIP_RATIO[chip - 1], abs=2e-3)
+            assert hdr[f'FLTREL{chip}'] == pytest.approx(
+                CHIP_RATIO[chip - 1], abs=2e-3)
+
+
+def test_make_flat_skips_frame_with_saturated_reference_chip(work_dir,
+                                                             raw_dir):
+    """A frame whose reference chip (2) is saturated is dropped everywhere,
+    so the remaining chips are not put on an unknown scale."""
+    from LBCgo.headers import HeaderCollection
+    from LBCgo.lbcproc import make_flatfield
+    _write_scaled_frames(raw_dir,
+                         [f'lbcb.20230101.00070{i}.fits' for i in (1, 2)],
+                         [20000., 25000.], 'flat', 'SkyFlat', 'SkyFlat')
+    # Third frame: chip 2 saturated, the other chips fine
+    _write_scaled_frames(raw_dir, ['lbcb.20230101.000703.fits'], [40000.],
+                         'flat', 'SkyFlat', 'SkyFlat',
+                         ratio=np.array([0.86, 1.5, 0.94, 0.95]))
+    ic = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    make_flatfield(ic, filter_name='g-SLOAN',
+                   image_directory=str(work_dir) + '/',
+                   raw_directory=str(raw_dir) + '/', verbose=False)
+    with fits.open(work_dir / 'flat.g-SLOAN.fits') as hdul:
+        assert hdul[0].header['NCOMBINE'] == 2
+        for chip in range(1, N_CHIPS + 1):
+            assert hdul[0].header[f'FLTREL{chip}'] == pytest.approx(
+                CHIP_RATIO[chip - 1], abs=2e-3)
+
+
+def _flatten_science(work_dir, raw_dir, sky=1500.):
+    """Raw flats + science frames -> go_overscan -> go_flatfield."""
+    from LBCgo.headers import HeaderCollection
+    from LBCgo.lbcproc import go_overscan, go_flatfield
+    _make_mosaic_flat(work_dir, raw_dir)
+    _write_scaled_frames(raw_dir, ['lbcb.20230101.000801.fits'], [sky],
+                         'object', 'NGC891', 'NGC891', seed=11)
+    ic = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    over = go_overscan(ic, image_directory=str(work_dir) + '/',
+                       raw_directory=str(raw_dir) + '/', verbose=False,
+                       return_files=True)
+    ic_over = HeaderCollection(str(work_dir), keywords=LBC_KEYWORDS,
+                               filenames=[Path(f).name for f in over])
+    flat_files = go_flatfield(ic_over, flat_directory=str(work_dir) + '/',
+                              image_directory=str(work_dir) + '/',
+                              input_directory=str(work_dir) + '/',
+                              cosmiccorrect=False, verbose=False,
+                              return_files=True)
+    return work_dir / flat_files[0]
+
+
+def test_go_flat_uniform_sky_across_chips(work_dir, raw_dir):
+    """A uniform sky seen through chips of different sensitivity comes out
+    at the same level on every chip (to the noise), i.e. one flux scale."""
+    sky = 1500.
+    out = _flatten_science(work_dir, raw_dir, sky=sky)
+    with fits.open(out) as hdul:
+        levels = np.array([np.median(hdul[c].data)
+                           for c in range(1, N_CHIPS + 1)])
+    # Common scale: all chips equal; chip 2 (the reference) at the sky level
+    # times the pattern normalization, so compare to chip 2.
+    assert levels / levels[1] == pytest.approx(np.ones(N_CHIPS), abs=3e-3)
+
+
+def test_go_flat_weights_use_applied_flat(work_dir, raw_dir):
+    """Weights follow the flat that was divided out: on a chip with
+    sensitivity r, var(flattened) = (S r/g + (rn/g)^2) / r^2."""
+    from LBCgo import masks as lbcmasks
+    out = _flatten_science(work_dir, raw_dir, sky=1500.)
+    with fits.open(lbcmasks.sidecar_name(str(out), 'weight')) as whdul, \
+            fits.open(out) as hdul:
+        for chip in range(1, N_CHIPS + 1):
+            whdr = whdul[chip].header
+            g, rn, s = whdr['GAIN'], whdr['RDNOISE'], whdr['SKYLEVEL']
+            flat = fits.getdata(work_dir / 'flat.g-SLOAN.fits', chip)
+            expected = lbcmasks.inverse_variance_weight(flat, s, g, rn)
+            w = whdul[chip].data
+            good = w > 0
+            assert np.allclose(w[good], expected[good], rtol=1e-5)
+
+
+def test_go_flat_legacy_flat_warns_and_normalizes_per_chip(overscan_files):
+    """A master flat without FLATNORM = MOSAIC (made before the fix) is
+    still usable, with a warning, using the old per-chip normalization."""
+    from astropy.utils.exceptions import AstropyUserWarning
+    from LBCgo.lbcproc import go_flatfield
+
+    over_dir = str(Path(overscan_files[0]).parent) + '/'
+    write_master_flat(over_dir, filter_name='g-SLOAN')
+    ic_over = ImageFileCollection(over_dir, keywords=LBC_KEYWORDS,
+                                  filenames=[Path(f).name
+                                             for f in overscan_files])
+    with pytest.warns(AstropyUserWarning, match='not mosaic-normalized'):
+        flat_files = go_flatfield(ic_over, flat_directory=over_dir,
+                                  image_directory=over_dir,
+                                  input_directory=over_dir,
+                                  cosmiccorrect=False, verbose=False,
+                                  return_files=True)
+    assert flat_files

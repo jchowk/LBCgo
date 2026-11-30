@@ -10,6 +10,7 @@ from subprocess import Popen
 
 import astropy.units as u
 from astropy.modeling import models
+from astropy.stats import sigma_clipped_stats
 
 from astropy.io import fits
 
@@ -509,6 +510,16 @@ def flat_norm_section(shape, fraction=0.5):
     return tuple(section)
 
 
+def _flat_level(data):
+    """Level of a flat chip: sigma-clipped mean of its central box.
+
+    The box is `flat_norm_section`; clipping keeps cosmic rays and bad
+    columns from biasing the level.
+    """
+    box = np.asarray(data, dtype=float)[flat_norm_section(np.shape(data))]
+    return sigma_clipped_stats(box, sigma=3.0, maxiters=5)[0]
+
+
 def make_flatfield(image_collection,
                    filter_name=None,
                    lbc_chips = True,
@@ -520,10 +531,20 @@ def make_flatfield(image_collection,
 
     Overscan-subtracts and trims each sky flat (``IMAGETYP=flat``,
     ``OBJECT=SkyFlat``), rejects frames with mean counts above 55,000 ADU as
-    saturated, normalises the remaining frames to a common level (the
-    central half of the chip in each axis, `flat_norm_section`), and
-    median-combines with 3-sigma clipping. The number of combined frames is
-    stored as ``NCOMBINE`` in the primary header.
+    saturated, and median-combines with 3-sigma clipping.
+
+    Normalization is mosaic-wide, so the master keeps the relative response
+    of the chips: every chip of a flat frame is scaled by the same level, the
+    sigma-clipped mean of the central box (`flat_norm_section`) of the
+    reference chip (chip 2, or the first of ``lbc_chips`` without it). The
+    master is then divided by one number, the same statistic on its
+    reference chip, so the reference chip's central box is ~1 and the other
+    chips sit at their relative sensitivity. Frames whose reference chip is
+    rejected are skipped on all chips.
+
+    Primary-header keywords: ``NCOMBINE`` (frames combined),
+    ``FLATNORM = 'MOSAIC'``, ``FLATREF`` (reference chip) and ``FLTRELn``
+    (central-box level of chip n relative to the reference chip).
 
     Parameters
     ----------
@@ -585,6 +606,12 @@ def make_flatfield(image_collection,
     flat_list = [[] for i in range(num_lbc_chips)]
     num_flat_images = np.zeros(num_lbc_chips,dtype=int)
 
+    # Reference chip for the mosaic-wide normalization.
+    ref_chip = 2 if 2 in lbc_chips else lbc_chips[0]
+    # One scale factor (1/reference level) per accepted frame, shared by all
+    # of that frame's chips.
+    flat_scale = [[] for i in range(num_lbc_chips)]
+
     # Loop through the files
     for filename in flt_files:
         # This will serve to hold all of the master flats before writing
@@ -601,7 +628,9 @@ def make_flatfield(image_collection,
             # mask_list = [[] for i in range(num_lbc_chips)]
             # num_mask_images = np.zeros(num_lbc_chips)
 
-        # Loop through the chips
+        # Read and screen all chips of this frame first: the scale factor
+        # comes from the reference chip and is applied to every chip.
+        accepted = {}
         for chip in lbc_chips:
             # Create the CCDData version of this chip
             ccd = CCDData.read(os.path.join(raw_directory, filename), chip,
@@ -624,19 +653,31 @@ def make_flatfield(image_collection,
             # **Individual chip headers only include 8 letter filter names**
             if (np.average(ccd.data) <= 55000.) and \
                     (ccd_filter == filter_name[:len(ccd_filter)]):
-                # If appropriate, add the flat to our list
-                if (chip == 1) & (verbose == True):
-                    print('Adding {0} to {1} flatfield'.format(
-                            filename,filter_name))
+                accepted[chip] = ccd
 
-                # Fix cosmic rays for unsaturated images:
-                if cosmiccorrect:
-                    go_cleancosmic(ccd)
+        # Without its reference chip a frame can't be put on the common
+        # scale, so it is dropped from every chip.
+        if ref_chip not in accepted:
+            if verbose:
+                print('Skipping {0}: reference chip {1} rejected '
+                      '(saturated or filter mismatch).'.format(
+                          filename, ref_chip))
+            continue
 
-                # Add image to list
-                flat_list[chip-1].append(ccd)
-                # Cycle counter
-                num_flat_images[chip-1] += 1
+        ref_level = _flat_level(accepted[ref_chip].data)
+        if verbose:
+            print('Adding {0} to {1} flatfield'.format(filename, filter_name))
+
+        for chip, ccd in accepted.items():
+            # Fix cosmic rays for unsaturated images:
+            if cosmiccorrect:
+                go_cleancosmic(ccd)
+
+            # Add image and its (frame-wide) scale factor to the lists
+            flat_list[chip-1].append(ccd)
+            flat_scale[chip-1].append(1. / ref_level)
+            # Cycle counter
+            num_flat_images[chip-1] += 1
 
                 # Now do the same for the masks
                 # if num_mask_images[chip-1] <= 1:
@@ -650,23 +691,16 @@ def make_flatfield(image_collection,
 
     # After looping files, chips:
     # Create master flat from overscan-subtracted images
+    master_chips = {}
     for chip in lbc_chips:
         # Grab images for this chip alone
         chip_list = flat_list[chip-1]
 
-        # Set up the scale factors.
-        #    Normalizes all images so the rejection techn./median combine work.
-        flat_scale = []
-        for j in np.arange(num_flat_images[chip-1]):
-            # Select section in middle of chip. No need to do whole chip.
-            section = chip_list[j].data[flat_norm_section(
-                                            chip_list[j].data.shape)]
-            flat_scale.append(np.average(1./section))
-
         # TODO Weight the images to avoid adding too much noise. Prob weight by inverse sqrt.
-        # Use ccdproc.combine to combine flat images
+        # Use ccdproc.combine to combine flat images. The scale factors are
+        # the frame-wide ones, so the relative chip response survives.
         master_flat = ccdproc.combine(chip_list,
-                                      scale=flat_scale,
+                                      scale=flat_scale[chip-1],
                                       method='median',
                                       sigma_clip=True,
                                       sigma_clip_high_thresh=3.,
@@ -685,8 +719,7 @@ def make_flatfield(image_collection,
         except KeyError:
             pass
 
-        # Append the flat for this chip to the output HDU
-        output_hdu.append(master_flat.to_hdu()[0])
+        master_chips[chip] = master_flat
 
         # Create the ratio image
         #   **Don't calculate the masks unless directed to do so! too long...**
@@ -719,9 +752,25 @@ def make_flatfield(image_collection,
         # mask_hdu[0].header = temp_header
 
 
+    # One normalization for the whole mosaic: the reference chip's central
+    # box is set to ~1 and the other chips keep their relative level.
+    mosaic_norm = _flat_level(master_chips[ref_chip].data)
+    for chip in lbc_chips:
+        master_flat = master_chips[chip]
+        master_flat.data = (master_flat.data / mosaic_norm).astype('float32')
+        output_hdu[0].header['FLTREL{0}'.format(chip)] = (
+            round(float(_flat_level(master_flat.data)), 5),
+            'Central-box level rel. to chip {0}'.format(ref_chip))
+        # Append the flat for this chip to the output HDU
+        output_hdu.append(master_flat.to_hdu()[0])
+
     # TODO Include list of flatfield images combined in output header
     # Put the combined image number in the top header, as well.
-    output_hdu[0].header['ncombine'] = num_flat_images[0]
+    output_hdu[0].header['ncombine'] = num_flat_images[ref_chip-1]
+    output_hdu[0].header['FLATNORM'] = ('MOSAIC',
+                                        'One normalization for all chips')
+    output_hdu[0].header['FLATREF'] = (ref_chip,
+                                       'Reference chip for normalization')
 
     # Write the master flat
     output_hdu.writeto(os.path.join(image_directory, flat_output_name),
@@ -860,11 +909,33 @@ def go_flatfield(image_collection,
         if verbose:
              print('\nReading flatfield {0}.'.format(flat_filename))
 
+        # Mosaic-normalized masters (FLATNORM = 'MOSAIC', from make_flatfield)
+        # are divided as they are, so the relative chip response is applied.
+        # Older masters were normalized per chip; dividing each chip by its
+        # own median is all that can be done with them, and it leaves the
+        # chips on different flux scales.
+        flat_header = fits.getheader(os.path.join(flat_directory,
+                                                  flat_filename))
+        if str(flat_header.get('FLATNORM', '')).strip().upper() == 'MOSAIC':
+            norm_values = {chip: 1.0 for chip in lbc_chips}
+        else:
+            warnings.warn(
+                '{0} is not mosaic-normalized (no FLATNORM = MOSAIC); '
+                'dividing each chip by its own median, which leaves '
+                'chip-to-chip sensitivity differences uncorrected. Remake '
+                'it with make_flatfield.'.format(flat_filename),
+                AstropyUserWarning)
+            norm_values = {chip: float(np.median(flatfield_chips[chip-1]))
+                           for chip in lbc_chips}
+
         # Flat-derived mask bits are the same for every image in this filter
-        flat_norms = []
+        flat_norms = []      # per-chip median-normalized: mask thresholds
+        flat_applied = []    # flat actually divided out: weights
         flat_masks = []
         if make_weights:
             for chip in lbc_chips:
+                flat_applied.append(flatfield_chips[chip-1].data /
+                                    norm_values[chip])
                 flat_norm = (flatfield_chips[chip-1].data /
                              np.median(flatfield_chips[chip-1].data))
                 fmask = lbcmasks.flat_mask(flat_norm,
@@ -908,7 +979,7 @@ def go_flatfield(image_collection,
                 image_normed = ccdproc.flat_correct(image,
                             flatfield_chips[chip-1],
                             min_value=0.1,
-                            norm_value=np.median(flatfield_chips[chip-1]))
+                            norm_value=norm_values[chip])
 
                 # Convert to 32 bit
                 image_normed.data=image_normed.data.astype('float32')
@@ -931,7 +1002,7 @@ def go_flatfield(image_collection,
                         filename=file)
                     sky = lbcmasks.sky_level(image_normed.data, mask)
                     weight = lbcmasks.inverse_variance_weight(
-                        flat_norms[idx], sky, gain, rdnoise, mask)
+                        flat_applied[idx], sky, gain, rdnoise, mask)
 
                     whdr = fits.Header()
                     whdr['WGTTYPE'] = ('INVVAR', 'Inverse variance, 1/ADU^2')
