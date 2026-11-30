@@ -295,23 +295,28 @@ def go_sextractor(inputfile,
 def scamp_iteration_settings(iteration):
     """Return the SCAMP tolerances for a 0-based iteration number.
 
-    Iteration 0 is loose (``MOSAIC_TYPE LOOSE``, reads ``.ahead`` files);
-    later iterations fix the focal plane, read the previous ``.head`` as
-    input astrometry, and tighten the match tolerances.
+    Every iteration uses ``MOSAIC_TYPE LOOSE``. Iteration 0 reads ``.ahead``
+    files (or the image WCS); later ones read the previous ``.head`` as input
+    astrometry and tighten the match tolerances. ``FIX_FOCALPLANE`` was
+    dropped after real data (J1619+3342 LBCR i-band, 2013+2014, 6 exposures):
+    it raised the internal rms from ~0.03" to 0.3-0.7", and still degraded a
+    solution seeded by two ``LOOSE`` iterations (0.026"/0.032" -> 0.039"/
+    0.042"). The distortion is still shared per filter through
+    ``STABILITY_TYPE INSTRUMENT``.
     """
     if iteration == 0:
         return dict(mosaic_type='LOOSE', pixscale_maxerr='1.2',
                     position_maxerr='1', posangle_maxerr='5.0',
                     crossid_radius='7.5', aheader_suffix='.ahead')
     if iteration == 1:
-        return dict(mosaic_type='FIX_FOCALPLANE', pixscale_maxerr='1.1',
+        return dict(mosaic_type='LOOSE', pixscale_maxerr='1.1',
                     position_maxerr='0.1', posangle_maxerr='3.0',
                     crossid_radius='5.0', aheader_suffix='.head')
     if iteration == 2:
-        return dict(mosaic_type='FIX_FOCALPLANE', pixscale_maxerr='1.05',
+        return dict(mosaic_type='LOOSE', pixscale_maxerr='1.05',
                     position_maxerr='0.05', posangle_maxerr='1.0',
                     crossid_radius='5.0', aheader_suffix='.head')
-    return dict(mosaic_type='FIX_FOCALPLANE', pixscale_maxerr='1.05',
+    return dict(mosaic_type='LOOSE', pixscale_maxerr='1.05',
                 position_maxerr='0.025', posangle_maxerr='1.0',
                 crossid_radius='2.5', aheader_suffix='.head')
 
@@ -677,7 +682,7 @@ def check_field_epochs(chip_files, max_mjd=None):
 
 def go_scamp_joint(chip_files,
                    astrometric_catalog='GAIA-DR3',
-                   num_iterations=3,
+                   num_iterations=4,
                    configfile=None,
                    astref_epoch='FIELDS_AVERAGE',
                    local_refcat=True,
@@ -703,7 +708,7 @@ def go_scamp_joint(chip_files,
     astrometric_catalog : str, optional
         SCAMP ``ASTREF_CATALOG``. Default: ``'GAIA-DR3'``
     num_iterations : int, optional
-        Iterations with tightening tolerances (minimum 2). Default: 3
+        Iterations with tightening tolerances (minimum 2). Default: 4
     configfile : str or None, optional
         SCAMP configuration; None uses ``scamp.lbc.conf``.
     local_refcat : bool, optional
@@ -770,7 +775,7 @@ def go_scamp_joint(chip_files,
         exp_cats[base] = merge_ldac(chip_cats, base + '_exp.cat')
     if len({len(c) for c in groups.values()}) > 1:
         print("WARNING: exposures have different numbers of chips; SCAMP's "
-              "FIX_FOCALPLANE assumes a common layout.")
+              "the shared (INSTRUMENT) distortion assumes a common layout.")
 
     # SCAMP's option parser splits on spaces: run in the catalog directory
     # with relative names, and use a space-free copy of the config if needed.
@@ -1110,7 +1115,7 @@ def go_register(filter_directories,
                 do_scamp=True,
                 do_swarp=True,
                 astrometric_catalog='GAIA-DR3',
-                scamp_iterations = 3,
+                scamp_iterations = 4,
                 sextractor_args = None,
                 scamp_joint = True,
                 scamp_args = None,
@@ -1153,7 +1158,7 @@ def go_register(filter_directories,
     scamp_iterations : int, optional
         Number of SCAMP iterations for astrometric solution refinement.
         More iterations improve precision but increase processing time.
-        Minimum of 2 recommended. Default: 3
+        Minimum of 2 recommended. Default: 4
     sextractor_args : dict or None, optional
         Extra keyword arguments passed to :func:`go_sextractor` (e.g.
         ``dict(detect_thresh=3, back_size=64, use_weight=False)``).

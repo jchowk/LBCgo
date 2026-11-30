@@ -1380,7 +1380,7 @@ def lbcgo(raw_directory='./raw/',
             bias_proc=False,
             do_astrometry=True,
             astrometric_catalog='GAIA-DR3',
-            scamp_iterations=3,
+            scamp_iterations=4,
             verbose=True, 
             clean=True):
     """Process a directory of LBC (Large Binocular Camera) data through the complete reduction pipeline.
@@ -1430,7 +1430,7 @@ def lbcgo(raw_directory='./raw/',
         Common options include 'GAIA-DR3', 'SDSS-R12', '2MASS', etc. Default: 'GAIA-DR3'
     scamp_iterations : int, optional
         Number of SCAMP iterations for astrometric solution refinement. 
-        Minimum of 2 iterations recommended. Default: 3
+        Minimum of 2 iterations recommended. Default: 4
     verbose : bool, optional
         Print detailed processing information and progress. Default: True
     clean : bool, optional

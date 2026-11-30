@@ -629,7 +629,7 @@ def test_joint_scamp_single_run_per_iteration(tmp_path):
     assert mp.call_count == 3
     cmds = [c[0][0] for c in mp.call_args_list]
     assert [_opt(c, '-MOSAIC_TYPE') for c in cmds] == \
-        ['LOOSE', 'FIX_FOCALPLANE', 'FIX_FOCALPLANE']
+        ['LOOSE', 'LOOSE', 'LOOSE']
     for c in cmds:
         assert sum(a.endswith('_exp.cat') for a in c) == 2
         assert _opt(c, '-STABILITY_TYPE') == 'INSTRUMENT'
@@ -690,7 +690,7 @@ def test_scamp_legacy_passes_mosaic_type(tmp_path):
                return_value=make_mock_votable()):
         go_scamp(str(tmp_path / 'test_1.fits'), num_iterations=3, verbose=False)
     mos = [_opt(c[0][0], '-MOSAIC_TYPE') for c in mp.call_args_list]
-    assert mos == ['LOOSE', 'FIX_FOCALPLANE', 'FIX_FOCALPLANE']
+    assert mos == ['LOOSE', 'LOOSE', 'LOOSE']
 
 
 # ---------------------------------------------------------------------------
