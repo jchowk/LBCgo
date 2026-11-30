@@ -17,6 +17,13 @@ from conftest import write_lbc_file, NX_SCIENCE, NY
 
 
 @pytest.fixture(autouse=True)
+def no_env_tools(monkeypatch, tmp_path_factory):
+    """Tool lookup sees only the mocked PATH, not the real env binaries."""
+    empty = str(tmp_path_factory.mktemp('empty_bin'))
+    monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: empty)
+
+
+@pytest.fixture(autouse=True)
 def no_gaia_query(monkeypatch):
     """Never query the Gaia archive in these tests: go_scamp_joint's local
     reference catalog is replaced by a stub file in the catalog directory."""
@@ -76,7 +83,7 @@ def test_sextractor_calls_popen(tmp_path):
         go_sextractor(str(f), verbose=False)
     assert mp.called, "Popen was not called"
     cmd = mp.call_args[0][0]   # shlex.split result
-    assert cmd[0] == 'sex', f"Expected command 'sex', got '{cmd[0]}'"
+    assert Path(cmd[0]).name == 'sex', f"Expected command 'sex', got '{cmd[0]}'"
 
 
 def test_sextractor_catalog_name_in_command(tmp_path):
@@ -419,14 +426,14 @@ def test_sextractor_accepts_source_extractor_name(tmp_path):
     """Debian/Ubuntu install the binary as 'source-extractor'."""
     only = lambda n: '/usr/bin/source-extractor' if n == 'source-extractor' else None
     cmd = _run_sextractor(tmp_path, which=only)
-    assert cmd[0] == 'source-extractor'
+    assert Path(cmd[0]).name == 'source-extractor'
 
 
 def test_find_astromatic_tool_alternate_names():
     from LBCgo.lbcregister import find_astromatic_tool
     with patch('shutil.which',
                side_effect=lambda n: '/x/SWarp' if n == 'SWarp' else None):
-        assert find_astromatic_tool('swarp') == 'SWarp'
+        assert find_astromatic_tool('swarp') == '/x/SWarp'
     with patch('shutil.which', return_value=None):
         assert find_astromatic_tool('scamp') is None
 
@@ -1025,3 +1032,42 @@ def test_mosaic_header_astrometry_provenance(tmp_path):
     assert h['ASTRNBAD'] == 1
     assert h['ASTREFEP'] == pytest.approx(2013.96)
     assert h['ASTREFSV'] == 'GAVO' and h['SCAMPVER'] == '2.15.0'
+
+
+# ---------------------------------------------------------------------------
+# Tool lookup: the running env's binaries before PATH (testbed item 12)
+# ---------------------------------------------------------------------------
+
+def _fake_bin(directory, name):
+    exe = Path(directory) / name
+    exe.write_text('#!/bin/sh\n')
+    exe.chmod(0o755)
+    return str(exe)
+
+
+def test_find_tool_prefers_env_bin_over_path(tmp_path, monkeypatch):
+    from LBCgo.lbcregister import find_astromatic_tool
+    env_bin = tmp_path / 'envbin'
+    env_bin.mkdir()
+    mine = _fake_bin(env_bin, 'swarp')
+    monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: str(env_bin))
+    with patch('shutil.which', return_value='/other/env/bin/swarp'):
+        assert find_astromatic_tool('swarp') == mine
+
+
+def test_find_tool_falls_back_to_path_absolute(tmp_path, monkeypatch):
+    from LBCgo.lbcregister import find_astromatic_tool
+    with patch('shutil.which',
+               side_effect=lambda n: '/usr/local/bin/scamp' if n == 'scamp'
+               else None):
+        assert find_astromatic_tool('scamp') == '/usr/local/bin/scamp'
+
+
+def test_find_tool_ignores_non_executable_env_file(tmp_path, monkeypatch):
+    from LBCgo.lbcregister import find_astromatic_tool
+    env_bin = tmp_path / 'envbin'
+    env_bin.mkdir()
+    (env_bin / 'scamp').write_text('not executable')
+    monkeypatch.setattr('LBCgo.lbcregister._env_bin_dir', lambda: str(env_bin))
+    with patch('shutil.which', return_value=None):
+        assert find_astromatic_tool('scamp') is None

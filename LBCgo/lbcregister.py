@@ -1,6 +1,7 @@
 import os
 import numpy as np
 import shutil
+import sys
 import subprocess
 from subprocess import Popen, DEVNULL
 import shlex
@@ -27,8 +28,19 @@ ASTROMATIC_NAMES = {'sex': ('sex', 'source-extractor'),
                     'swarp': ('swarp', 'SWarp')}
 
 
+def _env_bin_dir():
+    """Directory of the running Python's executables (its env's ``bin``)."""
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
 def find_astromatic_tool(tool):
-    """Return the executable name for an astromatic tool, or None if absent.
+    """Return the absolute path of an astromatic tool, or None if absent.
+
+    The running Python's own environment (``bin`` next to
+    ``sys.executable``) is searched first, then ``PATH``. Calling the
+    tools by bare name used whichever came first on ``PATH``, so an
+    un-activated env silently ran another env's binaries (J1619 testbed
+    item 12: SWarp 2.38.0 from ``main`` instead of 2.41.5 from ``lbcgo``).
 
     Parameters
     ----------
@@ -36,9 +48,15 @@ def find_astromatic_tool(tool):
         Generic tool name; the alternatives in ``ASTROMATIC_NAMES`` are tried
         in order.
     """
+    env_bin = _env_bin_dir()
     for name in ASTROMATIC_NAMES[tool]:
-        if shutil.which(name):
-            return name
+        candidate = os.path.join(env_bin, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    for name in ASTROMATIC_NAMES[tool]:
+        found = shutil.which(name)
+        if found:
+            return os.path.abspath(found)
     return None
 
 
