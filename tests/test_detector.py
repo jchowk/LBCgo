@@ -8,7 +8,7 @@ import pytest
 from pathlib import Path
 from astropy.io import fits
 from astropy.table import Table
-from ccdproc import ImageFileCollection
+from LBCgo.headers import HeaderCollection
 
 from LBCgo import detector, masks
 from conftest import (write_lbc_file, write_master_flat, LBC_KEYWORDS,
@@ -122,218 +122,73 @@ def test_packaged_table_seeded_with_lbcb_values():
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PRODUCT_2008 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_200807'
-                / 'detector_rows.ecsv')
-PRODUCT_2009 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_200906'
-                / 'detector_rows.ecsv')
-PRODUCT_2010 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_201003'
-                / 'detector_rows.ecsv')
-PRODUCT_2011 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_201104'
-                / 'detector_rows.ecsv')
-PRODUCT_2013 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_201306'
-                / 'detector_rows.ecsv')
-PRODUCT_2014 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_201406'
-                / 'detector_rows.ecsv')
-PRODUCT_2025 = (REPO_ROOT / 'calibration' / 'gain_rdnoise_lbc_202505'
-                / 'detector_rows.ecsv')
-PRODUCTS_PRESENT = all(p.exists() for p in (PRODUCT_2008, PRODUCT_2009,
-                                            PRODUCT_2010, PRODUCT_2011,
-                                            PRODUCT_2013, PRODUCT_2014,
-                                            PRODUCT_2025))
+# One detector_rows.ecsv per calibration product; a new epoch is picked up
+# here without editing this file.
+PRODUCT_FILES = sorted((REPO_ROOT / 'calibration').glob(
+    'gain_rdnoise_lbc_*/detector_rows.ecsv'))
+needs_products = pytest.mark.skipif(not PRODUCT_FILES,
+                                    reason='calibration/ not in this checkout')
 
 
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2008_rows_from_product():
-    """The LBCB rows from MJD 54652 are the product's rows, unchanged."""
+def _product_rows():
+    """{(channel, chip): [(mjd_start, row), ...] sorted by mjd_start} over
+    all calibration products."""
+    rows = {}
+    for path in PRODUCT_FILES:
+        for row in Table.read(path, format='ascii.ecsv'):
+            rows.setdefault((str(row['channel']), int(row['chip'])), []).append(
+                (float(row['mjd_start']), row))
+    return {k: sorted(v, key=lambda x: x[0]) for k, v in rows.items()}
+
+
+@needs_products
+def test_packaged_table_is_seed_rows_plus_products():
+    """The packaged table holds the 4 Giallongo rows and every product's
+    rows, unchanged, and nothing else."""
     table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2008, format='ascii.ecsv')
-    assert len(product) == 4 and set(product['channel']) == {'LBCB'}
-    assert np.all(product['mjd_start'] == 54652)
-    for row in product:
-        for mjd in (54652.5, 54800.0, 55002.9):   # up to the 2009 rows
-            assert detector.lookup_detector_params(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain'], row['rdnoise'])
-            assert detector.lookup_gain_flux(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2006 values stay in force
-        assert detector.lookup_detector_params(
-            table, 'LBCB', row['chip'], 54651.9) == \
-            GIALLONGO_LBCB[row['chip']]
+    products = [Table.read(p, format='ascii.ecsv') for p in PRODUCT_FILES]
+    assert len(table) == 4 + sum(len(p) for p in products)
+    for product in products:
+        for row in product:
+            match = table[(table['channel'] == row['channel'])
+                          & (table['chip'] == row['chip'])
+                          & (table['mjd_start'] == row['mjd_start'])]
+            assert len(match) == 1, (row['channel'], row['chip'],
+                                     row['mjd_start'])
+            for col in ('gain', 'rdnoise', 'gain_flux', 'source'):
+                assert match[0][col] == row[col], col
+            assert np.isnan(row['mjd_end']) and np.isnan(match[0]['mjd_end'])
 
 
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2009_rows_from_product():
-    """The LBCB rows from MJD 55003 are the product's rows, unchanged."""
+@needs_products
+@pytest.mark.parametrize('product', PRODUCT_FILES,
+                         ids=[p.parent.name for p in PRODUCT_FILES])
+def test_packaged_table_product_rows_in_force(product):
+    """Each product row is what lookup returns from its mjd_start until the
+    next product for the same channel and chip; just before its mjd_start
+    the previous product (or, for LBCB, the 2006 values) applies."""
     table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2009, format='ascii.ecsv')
-    earlier = Table.read(PRODUCT_2008, format='ascii.ecsv')
-    assert len(product) == 4 and set(product['channel']) == {'LBCB'}
-    assert np.all(product['mjd_start'] == 55003)
-    for row in product:
-        for mjd in (55003.5, 55100.0, 55272.9):   # up to the 2010 rows
+    history = _product_rows()
+    for row in Table.read(product, format='ascii.ecsv'):
+        channel, chip = str(row['channel']), int(row['chip'])
+        starts = [s for s, _ in history[(channel, chip)]]
+        i = starts.index(float(row['mjd_start']))
+        start = starts[i]
+        end = starts[i + 1] if i + 1 < len(starts) else start + 5000.0
+        for mjd in (start + 0.5, 0.5 * (start + end), end - 0.1):
             assert detector.lookup_detector_params(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain'], row['rdnoise'])
+                table, channel, chip, mjd) == (row['gain'], row['rdnoise'])
             assert detector.lookup_gain_flux(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2008 rows stay in force
-        prev = earlier[earlier['chip'] == row['chip']][0]
-        assert detector.lookup_detector_params(
-            table, 'LBCB', row['chip'], 55002.9) == \
-            (prev['gain'], prev['rdnoise'])
-
-
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2010_rows_from_product():
-    """The rows from MJD 55273 are the product's rows, unchanged."""
-    table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2010, format='ascii.ecsv')
-    earlier = Table.read(PRODUCT_2009, format='ascii.ecsv')
-    assert len(product) == 8 and np.all(product['mjd_start'] == 55273)
-    assert np.all(np.isnan(product['mjd_end']))
-    for row in product:
-        # LBCB: up to the 2011 rows; LBCR: up to the 2014 rows
-        last = 55676.9 if row['channel'] == 'LBCB' else 56829.9
-        for mjd in (55273.5, 55500.0, last):
-            assert detector.lookup_detector_params(
-                table, row['channel'], row['chip'], mjd) == \
-                (row['gain'], row['rdnoise'])
-            assert detector.lookup_gain_flux(
-                table, row['channel'], row['chip'], mjd) == \
-                (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2009 rows (LBCB) or none
-        before = detector.lookup_detector_params(
-            table, row['channel'], row['chip'], 55272.9)
-        if row['channel'] == 'LBCB':
-            prev = earlier[earlier['chip'] == row['chip']][0]
+                table, channel, chip, mjd) == (row['gain_flux'], 'gain_flux')
+        before = detector.lookup_detector_params(table, channel, chip,
+                                                 start - 0.1)
+        if i > 0:
+            prev = history[(channel, chip)][i - 1][1]
             assert before == (prev['gain'], prev['rdnoise'])
+        elif channel == 'LBCB':
+            assert before == GIALLONGO_LBCB[chip]
         else:
             assert before is None
-
-
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2011_rows_from_product():
-    """The LBCB rows from MJD 55677 are the product's rows, unchanged."""
-    table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2011, format='ascii.ecsv')
-    earlier = Table.read(PRODUCT_2010, format='ascii.ecsv')
-    assert len(product) == 4 and set(product['channel']) == {'LBCB'}
-    assert np.all(product['mjd_start'] == 55677)
-    for row in product:
-        for mjd in (55677.5, 56000.0, 56448.9):   # up to the 2013 rows
-            assert detector.lookup_detector_params(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain'], row['rdnoise'])
-            assert detector.lookup_gain_flux(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2010 rows stay in force
-        prev = earlier[(earlier['channel'] == 'LBCB')
-                       & (earlier['chip'] == row['chip'])][0]
-        assert detector.lookup_detector_params(
-            table, 'LBCB', row['chip'], 55676.9) == \
-            (prev['gain'], prev['rdnoise'])
-    # LBCR is untouched: the 2010 rows stay in force through this epoch
-    for row in earlier[earlier['channel'] == 'LBCR']:
-        assert detector.lookup_detector_params(
-            table, 'LBCR', row['chip'], 55700.0) == \
-            (row['gain'], row['rdnoise'])
-
-
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2013_rows_from_product():
-    """The LBCB rows from MJD 56449 are the product's rows, unchanged."""
-    table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2013, format='ascii.ecsv')
-    earlier = Table.read(PRODUCT_2011, format='ascii.ecsv')
-    older = Table.read(PRODUCT_2010, format='ascii.ecsv')
-    assert len(product) == 4 and set(product['channel']) == {'LBCB'}
-    assert np.all(product['mjd_start'] == 56449)
-    for row in product:
-        for mjd in (56449.5, 56600.0, 56829.9):   # up to the 2014 rows
-            assert detector.lookup_detector_params(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain'], row['rdnoise'])
-            assert detector.lookup_gain_flux(
-                table, 'LBCB', row['chip'], mjd) == \
-                (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2011 rows stay in force
-        prev = earlier[earlier['chip'] == row['chip']][0]
-        assert detector.lookup_detector_params(
-            table, 'LBCB', row['chip'], 56448.9) == \
-            (prev['gain'], prev['rdnoise'])
-    # LBCR is untouched: the 2010 rows stay in force through this epoch
-    for row in older[older['channel'] == 'LBCR']:
-        assert detector.lookup_detector_params(
-            table, 'LBCR', row['chip'], 56500.0) == \
-            (row['gain'], row['rdnoise'])
-
-
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2014_rows_from_product():
-    """The rows from MJD 56830 are the product's rows, unchanged."""
-    table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2014, format='ascii.ecsv')
-    earlier = Table.read(PRODUCT_2010, format='ascii.ecsv')
-    earlier_b = Table.read(PRODUCT_2013, format='ascii.ecsv')
-    assert len(product) == 8 and np.all(product['mjd_start'] == 56830)
-    assert np.all(np.isnan(product['mjd_end']))
-    for row in product:
-        for mjd in (56830.5, 58000.0, 60821.9):   # up to the 2025 rows
-            assert detector.lookup_detector_params(
-                table, row['channel'], row['chip'], mjd) == \
-                (row['gain'], row['rdnoise'])
-            assert detector.lookup_gain_flux(
-                table, row['channel'], row['chip'], mjd) == \
-                (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2013 rows (LBCB) or the 2010
-        # rows (LBCR) stay in force
-        src = earlier_b if row['channel'] == 'LBCB' else earlier
-        prev = src[(src['channel'] == row['channel'])
-                   & (src['chip'] == row['chip'])][0]
-        assert detector.lookup_detector_params(
-            table, row['channel'], row['chip'], 56829.9) == \
-            (prev['gain'], prev['rdnoise'])
-
-
-@pytest.mark.skipif(not PRODUCTS_PRESENT,
-                    reason='calibration/ not in this checkout')
-def test_packaged_table_has_2025_rows_from_product():
-    """The rows from MJD 60822 are the product's rows, unchanged."""
-    table = detector.read_detector_table()
-    product = Table.read(PRODUCT_2025, format='ascii.ecsv')
-    earlier = Table.read(PRODUCT_2014, format='ascii.ecsv')
-    older = Table.read(PRODUCT_2010, format='ascii.ecsv')
-    y2011 = Table.read(PRODUCT_2011, format='ascii.ecsv')
-    y2013 = Table.read(PRODUCT_2013, format='ascii.ecsv')
-    oldest = Table.read(PRODUCT_2009, format='ascii.ecsv')
-    first = Table.read(PRODUCT_2008, format='ascii.ecsv')
-    assert len(product) == 8 and np.all(product['mjd_start'] == 60822)
-    for row in product:
-        mjd = 60822.5
-        assert detector.lookup_detector_params(
-            table, row['channel'], row['chip'], mjd) == \
-            (row['gain'], row['rdnoise'])
-        assert detector.lookup_gain_flux(
-            table, row['channel'], row['chip'], mjd) == \
-            (row['gain_flux'], 'gain_flux')
-        # Before the product's start date: the 2014 rows stay in force
-        prev = earlier[(earlier['channel'] == row['channel'])
-                       & (earlier['chip'] == row['chip'])][0]
-        assert detector.lookup_detector_params(
-            table, row['channel'], row['chip'], 60821.9) == \
-            (prev['gain'], prev['rdnoise'])
-    assert len(table) == (4 + len(first) + len(oldest) + len(older)
-                          + len(y2011) + len(y2013) + len(earlier) + len(product))
 
 
 def test_packaged_table_lbcr_falls_back_to_header():
@@ -469,12 +324,12 @@ def _flatfield_with_table(raw_dir, work_dir, table_path, mjd=56981.3):
         hdul[0].header['MJD_OBS'] = mjd
         hdul[0].header['GAIN'] = 1.75
         hdul[0].header['RDNOISE'] = 12.0
-    ic = ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    ic = HeaderCollection(str(raw_dir), keywords=LBC_KEYWORDS)
     over = go_overscan(ic, image_directory=str(work_dir) + '/',
                        raw_directory=str(raw_dir) + '/', verbose=False)
     over_dir = str(work_dir) + '/'
     write_master_flat(over_dir, filter_name='g-SLOAN')
-    ic2 = ImageFileCollection(over_dir, keywords=LBC_KEYWORDS,
+    ic2 = HeaderCollection(over_dir, keywords=LBC_KEYWORDS,
                               filenames=[Path(f).name for f in over])
     flat_files = go_flatfield(ic2, flat_directory=over_dir,
                               image_directory=over_dir,

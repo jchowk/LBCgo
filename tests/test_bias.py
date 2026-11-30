@@ -5,7 +5,6 @@ make_bias(): median-combines zero frames, writes zero.fits.
 go_bias():   subtracts master bias from object frames.
 """
 
-import pytest
 import numpy as np
 from pathlib import Path
 from astropy.io import fits
@@ -13,18 +12,22 @@ from astropy.io import fits
 from conftest import N_CHIPS
 
 
-# ---------------------------------------------------------------------------
-# make_bias: output file creation
-# ---------------------------------------------------------------------------
-
-def test_make_bias_creates_output_file(ic_bias_only, work_dir, raw_dir):
-    """make_bias() must write zero.fits by default."""
+def test_make_bias_output(ic_bias_only, work_dir, raw_dir):
+    """make_bias() writes zero.fits: primary + 4 chips, 32-bit float,
+    NCOMBINE = number of frames, BIASSEC removed."""
     from LBCgo.lbcproc import make_bias
     make_bias(ic_bias_only,
               image_directory=str(work_dir) + '/',
               raw_directory=str(raw_dir) + '/',
               verbose=False)
-    assert (work_dir / 'zero.fits').exists()
+    with fits.open(work_dir / 'zero.fits') as hdul:
+        assert len(hdul) == N_CHIPS + 1
+        for ext in range(1, len(hdul)):
+            hdr = hdul[ext].header
+            assert hdr['NCOMBINE'] == 3, ext     # fixture: 3 bias frames
+            assert 'BIASSEC' not in hdr, ext
+            dt = hdul[ext].data.dtype
+            assert dt.kind == 'f' and dt.itemsize == 4, (ext, dt)
 
 
 def test_make_bias_custom_filename(ic_bias_only, work_dir, raw_dir):
@@ -39,57 +42,6 @@ def test_make_bias_custom_filename(ic_bias_only, work_dir, raw_dir):
     assert not (work_dir / 'zero.fits').exists()
 
 
-# ---------------------------------------------------------------------------
-# make_bias: header content
-# ---------------------------------------------------------------------------
-
-def test_make_bias_ncombine_header(ic_bias_only, work_dir, raw_dir):
-    """NCOMBINE in chip header must equal the number of combined frames."""
-    from LBCgo.lbcproc import make_bias
-    make_bias(ic_bias_only,
-              image_directory=str(work_dir) + '/',
-              raw_directory=str(raw_dir) + '/',
-              verbose=False)
-    hdul = fits.open(work_dir / 'zero.fits')
-    # Fixture has 3 bias frames
-    assert hdul[1].header['NCOMBINE'] == 3, \
-        f"Expected NCOMBINE=3, got {hdul[1].header['NCOMBINE']}"
-    hdul.close()
-
-
-def test_make_bias_removes_biassec(ic_bias_only, work_dir, raw_dir):
-    """BIASSEC must be absent from chip headers in the master bias."""
-    from LBCgo.lbcproc import make_bias
-    make_bias(ic_bias_only,
-              image_directory=str(work_dir) + '/',
-              raw_directory=str(raw_dir) + '/',
-              verbose=False)
-    hdul = fits.open(work_dir / 'zero.fits')
-    for ext in range(1, len(hdul)):
-        assert 'BIASSEC' not in hdul[ext].header, \
-            f"Ext {ext}: BIASSEC should be removed from master bias"
-    hdul.close()
-
-
-# ---------------------------------------------------------------------------
-# make_bias: data type and values
-# ---------------------------------------------------------------------------
-
-def test_make_bias_float32(ic_bias_only, work_dir, raw_dir):
-    """Master bias chip data must be 32-bit float."""
-    from LBCgo.lbcproc import make_bias
-    make_bias(ic_bias_only,
-              image_directory=str(work_dir) + '/',
-              raw_directory=str(raw_dir) + '/',
-              verbose=False)
-    hdul = fits.open(work_dir / 'zero.fits')
-    for ext in range(1, len(hdul)):
-        dt = hdul[ext].data.dtype
-        assert dt.kind == 'f' and dt.itemsize == 4, \
-            f"Ext {ext}: expected 32-bit float, got {dt}"
-    hdul.close()
-
-
 def test_make_bias_values_near_input(ic_bias_only, work_dir, raw_dir):
     """Master bias values should be close to the input pixel_value (~500 ADU)."""
     from LBCgo.lbcproc import make_bias
@@ -101,23 +53,6 @@ def test_make_bias_values_near_input(ic_bias_only, work_dir, raw_dir):
     median_val = float(np.median(hdul[1].data))
     assert 400.0 < median_val < 600.0, \
         f"Expected master bias ~500 ADU, got median {median_val:.1f}"
-    hdul.close()
-
-
-# ---------------------------------------------------------------------------
-# make_bias: correct number of extensions
-# ---------------------------------------------------------------------------
-
-def test_make_bias_four_chip_extensions(ic_bias_only, work_dir, raw_dir):
-    """Master bias must have primary + 4 chip extensions."""
-    from LBCgo.lbcproc import make_bias
-    make_bias(ic_bias_only,
-              image_directory=str(work_dir) + '/',
-              raw_directory=str(raw_dir) + '/',
-              verbose=False)
-    hdul = fits.open(work_dir / 'zero.fits')
-    assert len(hdul) == N_CHIPS + 1, \
-        f"Expected {N_CHIPS + 1} HDUs, got {len(hdul)}"
     hdul.close()
 
 
