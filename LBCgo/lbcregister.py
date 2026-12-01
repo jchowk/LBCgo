@@ -1690,6 +1690,9 @@ def go_register(filter_directories,
     # Loop through each of the filter directories:
     for fltdr in filter_directories:
         input_filenames = []
+        # Target directory (<object>/) = parent of the filter directory;
+        # absolute, so that '.' or 'g/' give the right parent
+        target_directory = os.path.dirname(os.path.abspath(fltdr))
 
         # Only include the chips we want in the final image:
         for chp in lbc_chips:
@@ -1709,8 +1712,7 @@ def go_register(filter_directories,
         if do_scamp and scamp_joint and input_filenames:
             # One Gaia query per target (<object>/), shared by its bands;
             # the SExtractor version only if the catalogs were made here
-            joint_args = dict(refcat_cache_dir=os.path.dirname(
-                os.path.normpath(fltdr)),
+            joint_args = dict(refcat_cache_dir=target_directory,
                 sextractor_version=sex_version)
             joint_args.update(scamp_args or {})
             go_scamp_joint(input_filenames,
@@ -1730,8 +1732,7 @@ def go_register(filter_directories,
         if do_swarp:
             # Products in the target directory (<object>/), working files
             # in the filter directory
-            swarp_kw = dict(output_directory=os.path.dirname(
-                os.path.normpath(fltdr)))
+            swarp_kw = dict(output_directory=target_directory)
             swarp_kw.update(swarp_args or {})
             go_swarp(input_filenames,
                      verbose=verbose,

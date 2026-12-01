@@ -207,6 +207,17 @@ def test_find_mosaic_in_target_directory_by_filter(tmp_path):
     assert ql.find_mosaic(z) is None
 
 
+def test_find_mosaic_relative_path(tmp_path, monkeypatch):
+    """find_mosaic('.') from inside the filter directory still looks in
+    its parent, the target directory."""
+    g = tmp_path / 'g-SLOAN'
+    g.mkdir()
+    _mosaic(tmp_path / 'T.lbcb.g.mos.fits', np.zeros((8, 8)), np.ones((8, 8)),
+            FILTER='g-SLOAN')
+    monkeypatch.chdir(g)
+    assert ql.find_mosaic('.').name == 'T.lbcb.g.mos.fits'
+
+
 # ---------------------------------------------------------- make_quicklook
 
 @pytest.fixture

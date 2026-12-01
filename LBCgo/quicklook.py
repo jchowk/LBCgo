@@ -76,7 +76,8 @@ def find_mosaic(filter_directory):
     parent, the target directory, where `go_register` writes them, for a
     ``*.mos.fits`` made from this directory's chips (`_mosaic_of`).
     """
-    filter_directory = Path(filter_directory)
+    # Absolute: Path('.').parent and Path('.').name are useless
+    filter_directory = Path(os.path.abspath(filter_directory))
     mosaics = [p for p in filter_directory.glob('*.mos.fits')
                if not p.name.endswith('.weight.fits')]
     if filter_directory.is_dir():

@@ -1442,6 +1442,29 @@ def test_register_writes_mosaic_to_target_directory(tmp_path):
     assert (fdir / (name + '.fits')).exists()
 
 
+def test_register_relative_filter_directory(tmp_path, monkeypatch):
+    """A relative filter directory ('.' from inside it, 'i-SLOAN' from the
+    target directory) still sends the mosaic and the Gaia cache to the
+    target directory, not the current one."""
+    from LBCgo.lbcregister import go_register
+    target = tmp_path / 'J1619+3342'
+    fdir = target / 'i-SLOAN'
+    fdir.mkdir(parents=True)
+    _mosaic_inputs(fdir)
+    name = 'J1619+3342.lbcr.i.mos.fits'
+    for cwd, arg in ((fdir, '.'), (target, 'i-SLOAN')):
+        monkeypatch.chdir(cwd)
+        with patch('shutil.which', return_value='/usr/bin/swarp'), \
+             patch('LBCgo.lbcregister.Popen', side_effect=_fake_swarp), \
+             patch('LBCgo.lbcregister.go_scamp_joint') as joint:
+            go_register(arg, lbc_chips=[1, 2], do_sextractor=False,
+                        verbose=False,
+                        swarp_args=dict(configfile=str(tmp_path / 'swarp.conf')))
+        assert joint.call_args[1]['refcat_cache_dir'] == str(target), arg
+        assert (target / name).exists() and not (fdir / name).exists(), arg
+        (target / name).unlink()
+
+
 def test_mosaic_header_qa_read_from_filter_directory(tmp_path):
     """With the mosaic in the target directory, the astrometry QA (in the
     filter directory, next to the inputs) still reaches its header."""
