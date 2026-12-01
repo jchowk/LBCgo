@@ -368,8 +368,8 @@ def _space_pad_imhead(filename):
 
 def build_scamp_refcat(chip_files, directory, basename='refcat_gaiadr3',
                        margin=1.0 * u.arcmin, ruwe_max=1.4,
-                       gmag_range=(None, None), epoch='auto', cache_dir=None,
-                       verbose=True):
+                       gmag_range=(None, None), epoch='auto', verbose=True,
+                       cache_dir=None):
     """Query (or reuse) Gaia DR3 for the chips' footprint and write the
     SCAMP reference catalog ``<directory>/<basename>.ldac``.
 

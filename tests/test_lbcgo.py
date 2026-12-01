@@ -222,7 +222,7 @@ def test_partial_readouts_by_shape(raw_dir):
     out = partial_readouts(str(raw_dir), names)
     assert sorted(out) == ['lbcb.20230101.000300.fits',
                            'lbcb.20230101.000302.fits']
-    assert 'chip shape 100 x 12, not 100 x 50' in out['lbcb.20230101.000300.fits']
+    assert 'chip shape 100 x 12, full 100 x 50' in out['lbcb.20230101.000300.fits']
     assert out['lbcb.20230101.000302.fits'].startswith('unreadable')
 
 
@@ -238,3 +238,45 @@ def test_lbcgo_skips_unlabelled_partial_readout(raw_dir, work_dir):
         _run(raw_dir, out)
     with fits.open(out / 'flat.g-SLOAN.fits') as hdul:
         assert hdul[0].header['NCOMBINE'] == 3
+
+
+def test_partial_readouts_when_windows_outnumber_full_frames(raw_dir):
+    """The full shape is the largest, not the most common: one science
+    frame and one flat among five windows keep their place."""
+    from LBCgo.lbcproc import partial_readouts
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN', n=1)
+    for k in range(5):
+        _windowed_flat(raw_dir, f'lbcb.20230101.00030{k}.fits')
+    names = sorted(p.name for p in raw_dir.iterdir())
+    out = partial_readouts(str(raw_dir), names)
+    assert sorted(out) == [f'lbcb.20230101.00030{k}.fits' for k in range(5)]
+
+
+def test_lbcgo_skips_unreadable_raw_file(raw_dir, work_dir):
+    """A corrupt file in the raw directory is reported and skipped; it
+    used to stop the header scan."""
+    from LBCgo.exceptions import LBCgoWarning
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    (raw_dir / 'lbcb.20230101.000999.fits').write_bytes(b'not a FITS file')
+    out = work_dir / 'out'
+    with pytest.warns(LBCgoWarning, match='000999.fits \\(unreadable'):
+        _run(raw_dir, out)
+    assert (out / 'flat.g-SLOAN.fits').is_file()
+    assert len(_chip_files(out, 'NGC891', 'g-SLOAN')) == N_CHIPS
+
+
+def test_lbcgo_skyflattest_windows_skipped_silently(raw_dir, work_dir):
+    """Labelled SkyFlatTest windows are expected: no warning for them."""
+    import warnings as _w
+    from LBCgo.exceptions import LBCgoWarning
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    _windowed_flat(raw_dir, 'lbcb.20230101.000300.fits',
+                   lbcobnam='SkyFlatTest_1')
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter('always')
+        _run(raw_dir, work_dir / 'out')
+    assert not [c for c in caught if issubclass(c.category, LBCgoWarning)
+                and 'partial' in str(c.message)]

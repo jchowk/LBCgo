@@ -336,3 +336,11 @@ def test_build_scamp_refcat_cache_dir(tmp_path):
                               verbose=False)
     assert path == str(band / 'refcat_gaiadr3.ldac')
     assert not (band / 'refcat_gaiadr3.fits').exists()
+
+
+def test_build_scamp_refcat_cache_dir_is_last():
+    """cache_dir is appended, so old positional calls keep their meaning."""
+    import inspect
+    from LBCgo.refcat import build_scamp_refcat
+    assert list(inspect.signature(build_scamp_refcat).parameters)[-2:] == \
+        ['verbose', 'cache_dir']

@@ -1308,15 +1308,14 @@ def test_astromatic_version(tmp_path, monkeypatch):
     assert lbcregister.astromatic_version('sex') is None
 
 
-def test_joint_scamp_records_sextractor_version(tmp_path, monkeypatch):
+def _joint_scamp_qa(tmp_path, **kw):
     from LBCgo import lbcregister
+    tmp_path.mkdir(parents=True, exist_ok=True)
     files = _joint_setup(tmp_path, n_exp=1)
-    monkeypatch.setattr(lbcregister, 'astromatic_version',
-                        lambda tool: {'sex': '2.28.2'}.get(tool))
 
-    def fake_scamp(cmd, **kw):
+    def fake_scamp(cmd, **kwargs):
         for cat in [c for c in cmd if c.endswith('_exp.cat')]:
-            (Path(kw['cwd']) / cat.replace('.cat', '.head')).write_text(
+            (Path(kwargs['cwd']) / cat.replace('.cat', '.head')).write_text(
                 'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
         return make_mock_process()
 
@@ -1324,10 +1323,52 @@ def test_joint_scamp_records_sextractor_version(tmp_path, monkeypatch):
          patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp), \
          patch('LBCgo.lbcregister.scamp_qa_table',
                return_value=Table({'bad': [False]})):
-        qa = lbcregister.go_scamp_joint(files, num_iterations=2,
-                                        verbose=False, qa_file=None,
-                                        local_refcat=False)
+        return lbcregister.go_scamp_joint(files, num_iterations=2,
+                                          verbose=False, qa_file=None,
+                                          local_refcat=False, **kw)
+
+
+def test_joint_scamp_records_sextractor_version_only_when_given(tmp_path):
+    """The version of the SExtractor that made the catalogs is recorded
+    when the caller knows it; the installed one is not assumed (reused
+    catalogs may come from another installation)."""
+    qa = _joint_scamp_qa(tmp_path / 'a', sextractor_version='2.28.2')
     assert qa.meta['sextractor_version'] == '2.28.2'
+    qa = _joint_scamp_qa(tmp_path / 'b')
+    assert 'sextractor_version' not in qa.meta
+
+
+def test_register_passes_sextractor_version_only_if_it_ran(tmp_path,
+                                                           monkeypatch):
+    from LBCgo import lbcregister
+    _joint_setup(tmp_path, n_exp=1)
+    monkeypatch.setattr(lbcregister, 'astromatic_version',
+                        lambda tool: {'sex': '2.28.2'}.get(tool))
+    with patch('LBCgo.lbcregister.go_scamp_joint') as joint, \
+         patch('LBCgo.lbcregister.go_sextractor'):
+        lbcregister.go_register([str(tmp_path)], lbc_chips=[1, 2],
+                                do_swarp=False, verbose=False)
+        assert joint.call_args[1]['sextractor_version'] == '2.28.2'
+        lbcregister.go_register([str(tmp_path)], lbc_chips=[1, 2],
+                                do_sextractor=False, do_swarp=False,
+                                verbose=False)
+        assert joint.call_args[1]['sextractor_version'] is None
+
+
+def test_new_keywords_keep_old_positional_order():
+    """New options are appended, so positional calls written before them
+    keep their meaning."""
+    import inspect
+    from LBCgo.lbcregister import go_scamp_joint, go_swarp
+    params = lambda f: list(inspect.signature(f).parameters)
+    assert params(go_scamp_joint)[:10] == [
+        'chip_files', 'astrometric_catalog', 'num_iterations', 'configfile',
+        'astref_epoch', 'local_refcat', 'refcat_file', 'qa_file',
+        'max_ref_rms', 'min_xy_contrast']
+    assert params(go_scamp_joint)[10] == 'verbose'
+    assert params(go_swarp)[:3] == ['inputfiles', 'output_filename',
+                                    'configfile']
+    assert params(go_swarp)[-1] == 'output_directory'
 
 
 def test_register_shares_gaia_cache_per_target(tmp_path):

@@ -1395,12 +1395,15 @@ def go_scrub(image_directory='./', verbose=True):
 def partial_readouts(directory, filenames):
     """Raw frames read out as a window rather than full chips.
 
-    A frame is a partial readout when the shape of its first image
-    extension differs from the most common shape among the frames of the
-    same camera (``lbcb``/``lbcr`` file prefix) in `filenames`, e.g. the
-    2304 x 257 window on chip 2 used to set sky-flat exposure times. Frames
-    with fewer chips but full-size ones (co-pointing, a chip switched off)
-    are not partial readouts. Unreadable frames are reported too.
+    A frame is a partial readout when its first image extension is smaller
+    (fewer pixels) than the largest one among the frames of the same camera
+    (``lbcb``/``lbcr`` file prefix) in `filenames`, e.g. the 2304 x 257
+    window on chip 2 used to set sky-flat exposure times. A window is never
+    larger than a full chip, so this holds however many windowed frames
+    there are (the most common shape would not). Frames with fewer chips
+    but full-size ones (co-pointing, a chip switched off) are not partial
+    readouts. Frames whose headers cannot be read are reported as
+    ``'unreadable: …'``.
 
     Returns
     -------
@@ -1419,13 +1422,13 @@ def partial_readouts(directory, filenames):
     for camera in sorted({os.path.basename(n)[:4] for n in filenames}):
         names = [n for n in filenames if os.path.basename(n)[:4] == camera]
         good = [shapes[n] for n in names if isinstance(shapes[n], tuple)]
-        common = max(set(good), key=good.count) if good else None
+        full = max(good, key=lambda sh: sh[0] * sh[1]) if good else None
         for n in names:
             if isinstance(shapes[n], str):
                 out[n] = shapes[n]
-            elif shapes[n] != common:
-                out[n] = 'chip shape {0[1]} x {0[0]}, not {1[1]} x {1[0]}'.format(
-                    shapes[n], common)
+            elif shapes[n][0] * shapes[n][1] < full[0] * full[1]:
+                out[n] = 'chip shape {0[1]} x {0[0]}, full {1[1]} x {1[0]}'.format(
+                    shapes[n], full)
     return out
 
 
@@ -1570,8 +1573,16 @@ def lbcgo(raw_directory='./raw/',
     ##### Collect the raw data list. HeaderCollection reads only the
     # keywords above, so raw frames with invalid header cards (e.g. an
     # unquoted ``PA_PNT = nan``) do not stop the scan.
+    # Frames that cannot be read, or are windowed readouts, are found
+    # first: an unreadable file would stop the header scan itself.
+    raw_files = sorted(os.path.basename(f) for f in
+                       glob(os.path.join(raw_directory, lbc_file_base)))
+    skipped = partial_readouts(raw_directory, raw_files)
+    unreadable = [f for f, why in skipped.items()
+                  if why.startswith('unreadable')]
     ic0_all = HeaderCollection(raw_directory, keywords=keywds,
-                               glob_include=lbc_file_base)
+                               filenames=[f for f in raw_files
+                                          if f not in unreadable])
 
     ### Remove sky flat test images by excluding files with lbcobnam matching 'SkyFlatTest*'
     # Get all files that do NOT match the SkyFlatTest pattern
@@ -1582,9 +1593,11 @@ def lbcgo(raw_directory='./raw/',
         if not str(lbcobnam_value).startswith('SkyFlatTest'):
             non_test_files.append(file)
     
-    # Leave out partial (windowed) readouts that are not labelled
-    # SkyFlatTest: they have too few, too small chips for the pipeline.
-    partial = partial_readouts(raw_directory, non_test_files)
+    # Leave out unreadable frames and partial (windowed) readouts not
+    # labelled SkyFlatTest (those are dropped above without a warning):
+    # they have too few, too small chips for the pipeline.
+    partial = {f: why for f, why in skipped.items()
+               if f in non_test_files or f in unreadable}
     if partial:
         warnings.warn('Skipping {0} partial or unreadable raw frame(s): '
                       '{1}'.format(len(partial), '; '.join(

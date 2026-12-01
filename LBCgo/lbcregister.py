@@ -850,11 +850,12 @@ def go_scamp_joint(chip_files,
                    astref_epoch='FIELDS_AVERAGE',
                    local_refcat=True,
                    refcat_file=None,
-                   refcat_cache_dir=None,
                    qa_file='astrometry_qa.ecsv',
                    max_ref_rms=0.2,
                    min_xy_contrast=2.0,
-                   verbose=True):
+                   verbose=True,
+                   refcat_cache_dir=None,
+                   sextractor_version=None):
     """Solve the astrometry of all exposures in a filter directory jointly.
 
     Merges the four chip catalogs (``<base>_<chip>.cat``) of each exposure
@@ -890,6 +891,11 @@ def go_scamp_joint(chip_files,
         None caches it in the catalog directory. `go_register` passes the
         target directory, so the bands of a target share one query.
         Default: None
+    sextractor_version : str or None, optional
+        Version of the SExtractor that made the chip catalogs, recorded in
+        the QA metadata (and the mosaic's ``SEXVERS``). `go_register`
+        passes it when it ran SExtractor itself; None leaves it unrecorded
+        (reused catalogs may come from another installation). Default: None
     astref_epoch : {'FIELDS_AVERAGE', 'ORIGINAL', 'MANUAL'}, optional
         SCAMP ``ASTREFEPOCH_TYPE``: epoch to which reference-catalog proper
         motions are propagated. Default: ``'FIELDS_AVERAGE'``
@@ -1018,9 +1024,11 @@ def go_scamp_joint(chip_files,
                         min_xy_contrast=min_xy_contrast,
                         astref_catalog=astrometric_catalog,
                         astref_epoch=astref_epoch)
-    # The chip catalogs come from the SExtractor of this environment
-    # (find_astromatic_tool); SCAMP's version is parsed from its .head.
-    qa.meta['sextractor_version'] = astromatic_version('sex')
+    # SExtractor's version is known only when the caller made the catalogs
+    # (go_register with do_sextractor); reused catalogs may come from
+    # another installation. SCAMP's version is parsed from its .head.
+    if sextractor_version is not None:
+        qa.meta['sextractor_version'] = sextractor_version
     if refcat_file is not None:
         try:
             rhdr = fits.getheader(os.path.join(workdir,
@@ -1077,7 +1085,6 @@ def mosaic_name(inputfiles):
 
 def go_swarp(inputfiles,
              output_filename = None,
-             output_directory = None,
              configfile = None,
              combine_type = 'CLIPPED',
              clip_sigma = 4.0,
@@ -1086,7 +1093,8 @@ def go_swarp(inputfiles,
              use_fscale = True,
              subtract_back = True,
              back_size = 512,
-             verbose = True):
+             verbose = True,
+             output_directory = None):
     """Resample and co-add chip images using SWarp.
 
     Reads SCAMP-produced ``.head`` WCS solutions, reprojects all input chip
@@ -1690,6 +1698,7 @@ def go_register(filter_directories,
                 input_filenames.append(fl)
 
         # go_sextractor = find sources (per chip)
+        sex_version = astromatic_version('sex') if do_sextractor else None
         if do_sextractor:
             for filename in input_filenames:
                 go_sextractor(filename, verbose=verbose,
@@ -1698,9 +1707,11 @@ def go_register(filter_directories,
         # go_scamp_joint = one solution for all exposures in this directory;
         # go_scamp = legacy independent solution for each chip
         if do_scamp and scamp_joint and input_filenames:
-            # One Gaia query per target (<object>/), shared by its bands
+            # One Gaia query per target (<object>/), shared by its bands;
+            # the SExtractor version only if the catalogs were made here
             joint_args = dict(refcat_cache_dir=os.path.dirname(
-                os.path.normpath(fltdr)))
+                os.path.normpath(fltdr)),
+                sextractor_version=sex_version)
             joint_args.update(scamp_args or {})
             go_scamp_joint(input_filenames,
                            astrometric_catalog=astrometric_catalog,
