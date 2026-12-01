@@ -30,6 +30,7 @@ from ccdproc.utils.slices import slice_from_string
 import warnings
 from astropy.utils.exceptions import AstropyWarning,AstropyUserWarning
 from .exceptions import LBCgoWarning
+from .quicklook import make_quicklook
 
 
 
@@ -1402,7 +1403,8 @@ def lbcgo(raw_directory='./raw/',
             astrometric_catalog='GAIA-DR3',
             scamp_iterations=4,
             verbose=True, 
-            clean=True):
+            clean=True,
+            quicklook=True):
     """Process a directory of LBC (Large Binocular Camera) data through the complete reduction pipeline.
     
     This function performs comprehensive data reduction for LBT LBC
@@ -1458,6 +1460,13 @@ def lbcgo(raw_directory='./raw/',
         ``_over``/``_zero``/``_flat`` files from ``data/`` under
         ``image_directory``, and ``data/`` if it is then empty (see
         `go_scrub`). Default: True
+    quicklook : bool, optional
+        After registration (``do_astrometry=True``), write a quick-look QA
+        figure and table, ``<object>.quicklook.pdf/.ecsv``, in each target
+        directory (see `LBCgo.quicklook.make_quicklook`). Each run redoes
+        the target's quick look over all its mosaics, so a second run for
+        the other camera adds its filters. A failure here only warns.
+        Default: True
         
     Returns
     -------
@@ -1650,6 +1659,16 @@ def lbcgo(raw_directory='./raw/',
                         astrometric_catalog=astrometric_catalog,
                         scamp_iterations=scamp_iterations,
                         verbose=verbose)
+
+            # Quick-look QA per target; never let it stop a reduction
+            if quicklook:
+                for tdir in tgt_dirs:
+                    try:
+                        make_quicklook(tdir, verbose=verbose)
+                    except Exception as err:
+                        warnings.warn(f'quick look failed for {tdir}: '
+                                      f'{type(err).__name__}: {err}',
+                                      LBCgoWarning)
 
     # Let's do some clean-up.
     if clean:

@@ -25,6 +25,9 @@ dependencies = [
 homepage = "https://github.com/jchowk/LBCgo"
 
 [project.optional-dependencies]
+# Quick-look QA figures (LBCgo.quicklook); without it only the table is
+# written.
+quicklook = ["matplotlib>=3.8"]
 docs = [
     "sphinx>=7.0",
     "sphinx-autoapi>=3.0",
