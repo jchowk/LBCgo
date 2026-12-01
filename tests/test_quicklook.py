@@ -184,17 +184,41 @@ def test_find_mosaic_ignores_weight(tmp_path):
     assert ql.find_mosaic(tmp_path / 'nothing') is None
 
 
+def test_find_mosaic_in_target_directory_by_filter(tmp_path):
+    """Mosaics in the target directory are matched to a filter directory
+    by their FILTER header; one left in the filter directory by an older
+    run is still found."""
+    g = tmp_path / 'g-SLOAN'
+    r = tmp_path / 'r-SLOAN'
+    i = tmp_path / 'i-SLOAN'
+    for d in (g, r, i):
+        d.mkdir()
+    _mosaic(tmp_path / 'T.lbcb.g.mos.fits', np.zeros((8, 8)), np.ones((8, 8)),
+            FILTER='g-SLOAN')
+    _mosaic(tmp_path / 'T.lbcr.r.mos.fits', np.zeros((8, 8)), np.ones((8, 8)),
+            FILTER='r-SLOAN')
+    _mosaic(i / 'T.i.mos.fits', np.zeros((8, 8)), np.ones((8, 8)),
+            FILTER='i-SLOAN')
+    assert ql.find_mosaic(g).name == 'T.lbcb.g.mos.fits'
+    assert ql.find_mosaic(r).name == 'T.lbcr.r.mos.fits'
+    assert ql.find_mosaic(i) == i / 'T.i.mos.fits'
+    z = tmp_path / 'z-SLOAN'
+    z.mkdir()
+    assert ql.find_mosaic(z) is None
+
+
 # ---------------------------------------------------------- make_quicklook
 
 @pytest.fixture
 def target(tmp_path):
-    """Target dir with i and g mosaics (filled) and an r dir without one."""
+    """Target dir with i and g mosaics (filled) and an r dir without one.
+    The mosaics sit in the target directory, as go_register writes them."""
     tdir = tmp_path / 'TGT'
     for k, band in enumerate(['i-SLOAN', 'g-SLOAN']):
         d = tdir / band
         d.mkdir(parents=True)
-        _mosaic(d / f'TGT.{band[0]}.mos.fits', _sky(seed=k),
-                np.ones((1024, 1024)), NCOMBINE=2, SWBACKSZ=512)
+        _mosaic(tdir / f'TGT.lbcb.{band[0]}.mos.fits', _sky(seed=k),
+                np.ones((1024, 1024)), NCOMBINE=2, SWBACKSZ=512, FILTER=band)
         for exp in ('lbcb.20230101.000001', 'lbcb.20230101.000002'):
             _ldac(d / f'{exp}_1.cat', 4.0, native_scale=0.2)
         Table({'chip': [1, 1], 'bad': [False, False],
@@ -305,3 +329,25 @@ def test_lbcgo_quicklook_failure_only_warns(lbcgo_stubbed, monkeypatch):
     monkeypatch.setattr(lbcproc, 'make_quicklook', boom)
     with pytest.warns(LBCgoWarning, match='quick look failed.*no luck'):
         run()
+
+
+def test_find_mosaic_by_inputs_and_truncated_filter(tmp_path):
+    """The .mos.inputs.ecsv sidecar ties a mosaic to the directory of its
+    chips; without it, an 8-character FILTER (LBC chip headers truncate
+    SDT_Uspec to SDT_Uspe) still matches."""
+    u = tmp_path / 'SDT_Uspec'
+    g = tmp_path / 'g-SLOAN'
+    for d in (u, g):
+        d.mkdir()
+    _mosaic(tmp_path / 'T.lbcb.Uspec.mos.fits', np.zeros((8, 8)),
+            np.ones((8, 8)), FILTER='SDT_Uspe')
+    assert ql.find_mosaic(u).name == 'T.lbcb.Uspec.mos.fits'
+    # A mosaic whose inputs sidecar points at g's chips belongs to g, even
+    # with a misleading FILTER
+    (g / 'lbcb.20230101.000001_1.fits').write_bytes(b'')
+    _mosaic(tmp_path / 'T.lbcb.g.mos.fits', np.zeros((8, 8)), np.ones((8, 8)),
+            FILTER='other')
+    Table({'file': ['lbcb.20230101.000001_1.fits']}).write(
+        tmp_path / 'T.lbcb.g.mos.inputs.ecsv')
+    assert ql.find_mosaic(g).name == 'T.lbcb.g.mos.fits'
+    assert ql.find_mosaic(u).name == 'T.lbcb.Uspec.mos.fits'

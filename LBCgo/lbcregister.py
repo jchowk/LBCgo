@@ -60,6 +60,41 @@ def find_astromatic_tool(tool):
     return None
 
 
+def astromatic_version(tool):
+    """Version string of an astromatic tool (from ``<tool> -v``), or None.
+
+    `tool` is the generic name (``'sex'``, ``'scamp'``, ``'swarp'``); the
+    executable is the one `find_astromatic_tool` picks, i.e. the one the
+    pipeline runs.
+    """
+    exe = find_astromatic_tool(tool)
+    if exe is None:
+        return None
+    try:
+        out = subprocess.run([exe, '-v'], capture_output=True, text=True,
+                             timeout=30)
+    except Exception:
+        return None
+    m = re.search(r'version\s+(\S+)', out.stdout + out.stderr)
+    return m.group(1) if m else None
+
+
+def _launch(cmd, tool, verbose=True, cwd=None):
+    """Start an astromatic tool; return the running process.
+
+    Output goes to the terminal with `verbose`, else is discarded. A failure
+    to start (missing or non-executable binary, bad argument) raises
+    RuntimeError instead of being printed and swallowed, which left callers
+    carrying on without the tool's products.
+    """
+    kwargs = {} if verbose else dict(stdout=DEVNULL, stderr=DEVNULL)
+    try:
+        return Popen(cmd, cwd=cwd, close_fds=True, **kwargs)
+    except Exception as err:
+        raise RuntimeError('{0} could not be started ({1}): {2}: {3}'.format(
+            tool, cmd[0], type(err).__name__, err)) from err
+
+
 # TODO: Offer an iterative treatment of SCAMP to get desired precision
 # TODO: Photometric calibration / selection of filters
 
@@ -139,8 +174,8 @@ def go_sextractor(inputfile,
     Raises
     ------
     RuntimeError
-        If SExtractor (``sex`` or ``source-extractor``) is not found on the
-        system PATH.
+        If SExtractor (``sex`` or ``source-extractor``) is not found, cannot
+        be started, or exits with a non-zero status.
 
     Returns
     -------
@@ -292,20 +327,13 @@ def go_sextractor(inputfile,
             print('########### SEXTRACTOR run for {0} '
                   '########### \n'.format(inputfile.replace('.cat', '')))
             print(shlex.join(cmd))
-            sextract = Popen(cmd,
-                             close_fds=True)
-        else:
-            sextract = Popen(cmd,
-                             stdout=DEVNULL,
-                             stderr=DEVNULL,
-                             close_fds=True)
-        sextract.wait()
+        status = _launch(cmd, 'SExtractor', verbose=verbose).wait()
+        if status != 0:
+            raise RuntimeError('SExtractor exited with status {0} for '
+                               '{1}'.format(status, inputfile))
         # Bring the catalog out of the staging directory
         if stage is not None and os.path.exists(paths['catalog']):
             shutil.move(paths['catalog'], outputcatalog)
-    except Exception as e:
-        print('Oops: source extractor call:', (e))
-        return None
     finally:
         if stage is not None:
             stage.cleanup()
@@ -375,7 +403,8 @@ def go_scamp(inputfile,
     Raises
     ------
     RuntimeError
-        If SCAMP is not found on the system PATH.
+        If SCAMP is not found, cannot be started, or exits with a non-zero
+        status.
 
     Returns
     -------
@@ -421,26 +450,16 @@ def go_scamp(inputfile,
         # Create the final command:
         cmd = find_astromatic_tool('scamp')+' '+inputfile+cmd_flags
 
-        try:
-            if verbose:
-                print('########### SCAMP iteration {0} for {1} '
-                '########### \n'.format(scmpiter+1,
-                inputfile.replace('.cat','')))
-                # Diagnostics
-                print(cmd)
-
-                scamp = Popen(shlex.split(cmd),
-                                   close_fds=True)
-            else:
-                scamp = Popen(shlex.split(cmd),
-                                   stdout=DEVNULL,
-                                   stderr=DEVNULL,
-                                   close_fds=True)
-        except Exception as e:
-            print('Oops: source Extractor call:', (e))
-            return None
-
-        scamp.wait()
+        if verbose:
+            print('########### SCAMP iteration {0} for {1} '
+            '########### \n'.format(scmpiter+1,
+            inputfile.replace('.cat','')))
+            # Diagnostics
+            print(cmd)
+        status = _launch(shlex.split(cmd), 'SCAMP', verbose=verbose).wait()
+        if status != 0:
+            raise RuntimeError('SCAMP exited with status {0} (iteration '
+                               '{1})'.format(status, scmpiter + 1))
 
 
     # Read XML file after last iteration
@@ -831,6 +850,7 @@ def go_scamp_joint(chip_files,
                    astref_epoch='FIELDS_AVERAGE',
                    local_refcat=True,
                    refcat_file=None,
+                   refcat_cache_dir=None,
                    qa_file='astrometry_qa.ecsv',
                    max_ref_rms=0.2,
                    min_xy_contrast=2.0,
@@ -865,6 +885,11 @@ def go_scamp_joint(chip_files,
     refcat_file : str or None, optional
         Ready-made FITS-LDAC reference catalog (`LBCgo.refcat` format) to use
         instead; implies ``ASTREF_CATALOG FILE``. Default: None
+    refcat_cache_dir : str or None, optional
+        Directory for the cached Gaia query (``refcat_gaiadr3.fits``);
+        None caches it in the catalog directory. `go_register` passes the
+        target directory, so the bands of a target share one query.
+        Default: None
     astref_epoch : {'FIELDS_AVERAGE', 'ORIGINAL', 'MANUAL'}, optional
         SCAMP ``ASTREFEPOCH_TYPE``: epoch to which reference-catalog proper
         motions are propagated. Default: ``'FIELDS_AVERAGE'``
@@ -881,7 +906,13 @@ def go_scamp_joint(chip_files,
     Returns
     -------
     astropy.table.Table
-        The QA table (one row per exposure chip), or None if SCAMP failed.
+        The QA table (one row per exposure chip).
+
+    Raises
+    ------
+    RuntimeError
+        If SCAMP is not found, cannot be started, or exits with a non-zero
+        status.
     """
     scamp_exe = find_astromatic_tool('scamp')
     if scamp_exe is None:
@@ -936,6 +967,7 @@ def go_scamp_joint(chip_files,
             astrometric_catalog.upper() == 'GAIA-DR3':
         from .refcat import build_scamp_refcat
         refcat_file = build_scamp_refcat(chip_files, workdir,
+                                         cache_dir=refcat_cache_dir,
                                          verbose=verbose)
     if refcat_file is not None:
         # SCAMP's option parser splits on spaces: use a name relative to the
@@ -969,18 +1001,10 @@ def go_scamp_joint(chip_files,
                 print('########### SCAMP joint iteration {0} for {1} '
                       'exposures ###########'.format(scmpiter + 1, len(rel_cats)))
                 print(shlex.join(cmd))
-                proc = Popen(cmd, cwd=workdir, close_fds=True)
-            else:
-                proc = Popen(cmd, cwd=workdir, stdout=DEVNULL,
-                             stderr=DEVNULL, close_fds=True)
+            proc = _launch(cmd, 'SCAMP', verbose=verbose, cwd=workdir)
             if proc.wait() != 0:
                 raise RuntimeError("SCAMP exited with status {0} (iteration "
                                    "{1})".format(proc.returncode, scmpiter + 1))
-    except RuntimeError:
-        raise
-    except Exception as e:
-        print('Oops: SCAMP call:', (e))
-        return None
     finally:
         if stage is not None:
             stage.cleanup()
@@ -994,6 +1018,9 @@ def go_scamp_joint(chip_files,
                         min_xy_contrast=min_xy_contrast,
                         astref_catalog=astrometric_catalog,
                         astref_epoch=astref_epoch)
+    # The chip catalogs come from the SExtractor of this environment
+    # (find_astromatic_tool); SCAMP's version is parsed from its .head.
+    qa.meta['sextractor_version'] = astromatic_version('sex')
     if refcat_file is not None:
         try:
             rhdr = fits.getheader(os.path.join(workdir,
@@ -1025,8 +1052,32 @@ def go_scamp_joint(chip_files,
 SWARP_COMBINE_TYPES = ('CLIPPED', 'MEDIAN', 'WEIGHTED', 'AVERAGE')
 
 
+def mosaic_name(inputfiles):
+    """Default mosaic name, ``<object>.<camera>.<filter>.mos.fits``.
+
+    ``<object>`` is ``OBJECT`` without spaces; ``<camera>`` is ``lbcb`` or
+    ``lbcr`` (`detector.lbc_channel` on each input: ``INSTRUME``/``DETECTOR``,
+    else the file-name prefix; ``lbcb+lbcr`` if the inputs mix cameras,
+    left out if unknown); ``<filter>`` is ``FILTER`` shortened (``g-SLOAN``
+    -> ``g``, ``V-BESSEL`` -> ``V``, ``SDT_Uspec`` -> ``Uspec``).
+    """
+    from .detector import lbc_channel
+    imhead = fits.getheader(inputfiles[0])
+    filter_text = str(imhead['FILTER']).replace('-SLOAN', '').replace(
+        '-BESSEL', '').replace('SDT_Uspec', 'Uspec')
+    cameras = sorted({c.lower() for c in
+                      (lbc_channel(fits.getheader(fl), fl) for fl in inputfiles)
+                      if c is not None})
+    parts = [str(imhead['OBJECT']).replace(' ', '')]
+    if cameras:
+        parts.append('+'.join(cameras))
+    parts += [filter_text, 'mos', 'fits']
+    return '.'.join(parts)
+
+
 def go_swarp(inputfiles,
              output_filename = None,
+             output_directory = None,
              configfile = None,
              combine_type = 'CLIPPED',
              clip_sigma = 4.0,
@@ -1041,7 +1092,7 @@ def go_swarp(inputfiles,
     Reads SCAMP-produced ``.head`` WCS solutions, reprojects all input chip
     images onto a common astrometric grid, and co-adds them into a single
     mosaic. The output filename is derived from the ``OBJECT`` and ``FILTER``
-    headers of the first input file if not specified.
+    headers and the camera of the inputs if not specified (`mosaic_name`).
 
     All input files must share the same filter; a ``ValueError`` is raised
     otherwise.
@@ -1051,8 +1102,14 @@ def go_swarp(inputfiles,
     inputfiles : list of str
         Paths to chip FITS images to co-add. All must have the same filter.
     output_filename : str or None, optional
-        Output mosaic filename. If None, derived from the object name and
-        filter as ``<object>.<filter>.mos.fits``. Default: None
+        Output mosaic filename. If None, `mosaic_name`:
+        ``<object>.<camera>.<filter>.mos.fits`` (e.g.
+        ``J1619+3342.lbcr.i.mos.fits``) in `output_directory`. A relative
+        name is relative to the current directory. Default: None
+    output_directory : str or None, optional
+        Directory for the default name. None: the directory of the input
+        chips (`go_register` passes the target directory,
+        ``<image_directory>/<object>/``). Default: None
     configfile : str or None, optional
         Path to a SWarp configuration file. If None, uses the LBCgo default
         ``swarp.lbc.conf``. Default: None
@@ -1093,7 +1150,7 @@ def go_swarp(inputfiles,
     Raises
     ------
     RuntimeError
-        If SWarp is not found on the system PATH, or exits with an error.
+        If SWarp is not found, cannot be started, or exits with an error.
     ValueError
         If the input files span more than one filter, or ``combine_type``
         is not supported.
@@ -1101,9 +1158,9 @@ def go_swarp(inputfiles,
     Returns
     -------
     None
-        Writes ``<object>.<filter>.mos.fits`` and ``.mos.weight.fits`` next
-        to the input chips (a relative `output_filename` is taken relative
-        to the current directory), plus two provenance sidecars:
+        Writes the mosaic and ``<name>.weight.fits`` (by default
+        ``<object>.<camera>.<filter>.mos.fits`` next to the input chips, or
+        in `output_directory`), plus two provenance sidecars:
         ``.mos.swarp.xml`` (SWarp's XML report) and ``.mos.inputs.ecsv``
         (one row per input chip). The mosaic header is fixed up by
         `_finalize_mosaic`: units (``BUNIT``; ``ADU/s`` when SCAMP's
@@ -1154,17 +1211,13 @@ def go_swarp(inputfiles,
     airmass = np.average(exp_airmass,weights=exp_time)
 
     # For now grab the information from the first header:
-    if output_filename == None:
-        imhead = fits.getheader(inputfiles[0])
-        # Shorten the filter names used:
-        filter_text = imhead['FILTER']
-        filter_text = filter_text.replace('-SLOAN','').replace('-BESSEL','').replace('SDT_Uspec','Uspec')
-        # Create final output filename
-        output_filename = (imhead['object']).\
-            replace(' ','')+'.'+filter_text+'.mos.fits'
-        # Next to the inputs, not in the current directory
-        output_filename = os.path.join(
-            os.path.dirname(os.path.abspath(inputfiles[0])), output_filename)
+    if output_filename is None:
+        # <object>.<camera>.<filter>.mos.fits, next to the inputs unless an
+        # output directory is given (never the current directory)
+        if output_directory is None:
+            output_directory = os.path.dirname(os.path.abspath(inputfiles[0]))
+        output_filename = os.path.join(output_directory,
+                                       mosaic_name(inputfiles))
 
     # Rename the weight image
     # <name>.fits -> <name>.weight.fits for any name (the old
@@ -1253,22 +1306,11 @@ def go_swarp(inputfiles,
     cmd = [swarp_exe] + swarp_inputs + cmd_flags
 
     try:
-        try:
-            if verbose:
-                print('########### SWARP image combination '
-                      '########### \n')
-                print(shlex.join(cmd))
-                swarp = Popen(cmd, cwd=cwd, close_fds=True)
-            else:
-                swarp = Popen(cmd, cwd=cwd,
-                              stdout=DEVNULL,
-                              stderr=DEVNULL,
-                              close_fds=True)
-        except Exception as e:
-            print('Oops: SWARP call:', (e))
-            return None
-
-        status = swarp.wait()
+        if verbose:
+            print('########### SWARP image combination '
+                  '########### \n')
+            print(shlex.join(cmd))
+        status = _launch(cmd, 'SWarp', verbose=verbose, cwd=cwd).wait()
         if status:
             raise RuntimeError("SWarp exited with status {0}".format(status))
 
@@ -1494,7 +1536,9 @@ def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
                     ('ASTREFCT', 'astref_catalog', 'Astrometric reference'),
                     ('ASTREFEP', 'refcat_epoch', '[yr] epoch of ref. positions'),
                     ('ASTREFSV', 'refcat_service', 'Gaia service queried'),
-                    ('SCAMPVER', 'scamp_version', 'SCAMP version')]:
+                    ('SCAMPVER', 'scamp_version', 'SCAMP version'),
+                    ('SEXVERS', 'sextractor_version',
+                     'SExtractor version (catalogs)')]:
                 if qa.meta.get(meta) is not None:
                     h[key] = (qa.meta[meta], comment)
         h.add_history('LBCgo: header units/provenance set by _finalize_mosaic; '
@@ -1586,16 +1630,20 @@ def go_register(filter_directories,
     Returns
     -------
     None
-        Function performs file operations and creates output files in the input
-        directories. Final products are astrometrically-calibrated combined
-        images with '.mos.fits' extension and corresponding weight maps.
+        Working files (catalogs, SCAMP ``.head`` files, check plots,
+        ``astrometry_qa.ecsv``) stay in each filter directory. The mosaic,
+        ``<object>.<camera>.<filter>.mos.fits``, its weight map and its
+        provenance sidecars go to the target directory, the parent of the
+        filter directory (``<image_directory>/<object>/``), unless
+        `swarp_args` gives ``output_filename`` or ``output_directory``.
         
     Notes
     -----
     - Input directories should contain chip-extracted FITS files from go_extractchips()
     - Requires external tools: SExtractor, SCAMP, and SWARP from astromatic.net
     - Creates intermediate files (.cat, .xml, .head) during processing
-    - Final mosaics are named using object name and filter (e.g., 'M31.g.mos.fits')
+    - Final mosaics are named by object, camera and filter (e.g.
+      'M31/M31.lbcb.g.mos.fits')
     - Processing is done per filter directory to maintain filter separation
     - SCAMP uses iterative refinement with progressively tighter tolerances
     
@@ -1650,11 +1698,15 @@ def go_register(filter_directories,
         # go_scamp_joint = one solution for all exposures in this directory;
         # go_scamp = legacy independent solution for each chip
         if do_scamp and scamp_joint and input_filenames:
+            # One Gaia query per target (<object>/), shared by its bands
+            joint_args = dict(refcat_cache_dir=os.path.dirname(
+                os.path.normpath(fltdr)))
+            joint_args.update(scamp_args or {})
             go_scamp_joint(input_filenames,
                            astrometric_catalog=astrometric_catalog,
                            num_iterations=scamp_iterations,
                            verbose=verbose,
-                           **(scamp_args or {}))
+                           **joint_args)
         elif do_scamp:
             for filename in input_filenames:
                 go_scamp(filename,
@@ -1665,6 +1717,11 @@ def go_register(filter_directories,
         # Stitch together the images
         # go_swarp = reproject and coadd images
         if do_swarp:
+            # Products in the target directory (<object>/), working files
+            # in the filter directory
+            swarp_kw = dict(output_directory=os.path.dirname(
+                os.path.normpath(fltdr)))
+            swarp_kw.update(swarp_args or {})
             go_swarp(input_filenames,
                      verbose=verbose,
-                     **(swarp_args or {}))
+                     **swarp_kw)

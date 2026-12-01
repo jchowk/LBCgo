@@ -1392,6 +1392,43 @@ def go_scrub(image_directory='./', verbose=True):
                                                               datadir))
 
 
+def partial_readouts(directory, filenames):
+    """Raw frames read out as a window rather than full chips.
+
+    A frame is a partial readout when the shape of its first image
+    extension differs from the most common shape among the frames of the
+    same camera (``lbcb``/``lbcr`` file prefix) in `filenames`, e.g. the
+    2304 x 257 window on chip 2 used to set sky-flat exposure times. Frames
+    with fewer chips but full-size ones (co-pointing, a chip switched off)
+    are not partial readouts. Unreadable frames are reported too.
+
+    Returns
+    -------
+    dict
+        ``{filename: reason}`` for the frames to leave out.
+    """
+    shapes = {}
+    for name in filenames:
+        try:
+            hdr = fits.getheader(os.path.join(directory, name), 1)
+            shapes[name] = (int(hdr['NAXIS2']), int(hdr['NAXIS1']))
+        except Exception as err:
+            shapes[name] = 'unreadable: {0}: {1}'.format(type(err).__name__,
+                                                        err)
+    out = {}
+    for camera in sorted({os.path.basename(n)[:4] for n in filenames}):
+        names = [n for n in filenames if os.path.basename(n)[:4] == camera]
+        good = [shapes[n] for n in names if isinstance(shapes[n], tuple)]
+        common = max(set(good), key=good.count) if good else None
+        for n in names:
+            if isinstance(shapes[n], str):
+                out[n] = shapes[n]
+            elif shapes[n] != common:
+                out[n] = 'chip shape {0[1]} x {0[0]}, not {1[1]} x {1[0]}'.format(
+                    shapes[n], common)
+    return out
+
+
 def lbcgo(raw_directory='./raw/',
             image_directory='./',
             lbc_chips=True,
@@ -1478,7 +1515,8 @@ def lbcgo(raw_directory='./raw/',
     Notes
     -----
     - Raw files are expected to be multi-extension FITS with 4 CCD extensions
-    - SkyFlatTest images are automatically excluded from processing
+    - SkyFlatTest images are automatically excluded from processing, as
+      are other partial (windowed) readouts (`partial_readouts`)
     - External dependencies (SExtractor, SCAMP, SWARP) are required if do_astrometry=True
     - For nights with V-band observations from both cameras, run separately with 
       lbcr=False then lbcb=False to avoid inappropriate co-addition
@@ -1544,6 +1582,17 @@ def lbcgo(raw_directory='./raw/',
         if not str(lbcobnam_value).startswith('SkyFlatTest'):
             non_test_files.append(file)
     
+    # Leave out partial (windowed) readouts that are not labelled
+    # SkyFlatTest: they have too few, too small chips for the pipeline.
+    partial = partial_readouts(raw_directory, non_test_files)
+    if partial:
+        warnings.warn('Skipping {0} partial or unreadable raw frame(s): '
+                      '{1}'.format(len(partial), '; '.join(
+                          '{0} ({1})'.format(k, v)
+                          for k, v in sorted(partial.items()))),
+                      LBCgoWarning)
+        non_test_files = [f for f in non_test_files if f not in partial]
+
     # Create final collection with only non-SkyFlatTest files
     ic0 = HeaderCollection(raw_directory,
                            keywords=keywds, filenames=non_test_files)

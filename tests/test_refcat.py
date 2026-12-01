@@ -281,3 +281,58 @@ def test_cache_slack_allows_small_footprint_shift(tmp_path, monkeypatch):
     refcat.query_gaia_dr3(shifted, 0.3 * u.deg, cache_file=str(cache),
                           verbose=False)
     assert len(calls) == 1
+
+
+def test_enclosing_cone():
+    from LBCgo.refcat import enclosing_cone
+    c = SkyCoord(244.8, 33.7, unit='deg')
+    # one inside the other
+    cen, r = enclosing_cone(c, 0.3, SkyCoord(244.8, 33.75, unit='deg'), 0.1)
+    assert cen.separation(c).deg < 1e-9 and r.to_value(u.deg) == pytest.approx(0.3)
+    # disjoint-ish: radius (d + r1 + r2) / 2, and both cones inside
+    c2 = SkyCoord(244.8, 34.1, unit='deg')
+    cen, r = enclosing_cone(c, 0.3, c2, 0.2)
+    d = c.separation(c2).deg
+    assert r.to_value(u.deg) == pytest.approx(0.5 * (d + 0.5))
+    assert cen.separation(c).deg + 0.3 <= r.to_value(u.deg) + 1e-9
+    assert cen.separation(c2).deg + 0.2 <= r.to_value(u.deg) + 1e-9
+
+
+def test_shared_cache_grows_to_cover_both_fields(tmp_path, monkeypatch):
+    """Two bands of one target with slightly different footprints: the
+    second query covers both cones, so neither band re-queries afterwards."""
+    from LBCgo import refcat
+    calls = []
+
+    def fake(service, center, radius):
+        calls.append((center, u.Quantity(radius, u.deg).to_value(u.deg)))
+        return _gaia_table(3)
+    monkeypatch.setattr(refcat, '_query_service', fake)
+    cache = tmp_path / 'refcat_gaiadr3.fits'
+    a = SkyCoord(244.8, 33.7, unit='deg')
+    b = SkyCoord(244.8, 33.7 + 0.05, unit='deg')       # dithered 3' north
+    refcat.query_gaia_dr3(a, 0.3 * u.deg, cache_file=str(cache), verbose=False)
+    refcat.query_gaia_dr3(b, 0.3 * u.deg, cache_file=str(cache), verbose=False)
+    assert len(calls) == 2
+    assert calls[1][1] == pytest.approx(0.325)            # enclosing cone
+    for c in (a, b):                                      # both now cached
+        refcat.query_gaia_dr3(c, 0.3 * u.deg, cache_file=str(cache),
+                              verbose=False)
+    assert len(calls) == 2
+
+
+def test_build_scamp_refcat_cache_dir(tmp_path):
+    """The raw query cache can live elsewhere (the target directory); the
+    LDAC catalog is written to the catalog directory."""
+    from LBCgo.refcat import build_scamp_refcat
+    target = tmp_path / 'J1619+3342'
+    band = target / 'g-SLOAN'
+    band.mkdir(parents=True)
+    chip = _chip_with_wcs(band / 'a_1.fits', 244.8, 33.7)
+    t = _gaia_table()
+    t.meta.update(CEN_RA=244.8, CEN_DEC=33.7, RADIUS=1.0)
+    t.write(target / 'refcat_gaiadr3.fits')
+    path = build_scamp_refcat([chip], str(band), cache_dir=str(target),
+                              verbose=False)
+    assert path == str(band / 'refcat_gaiadr3.ldac')
+    assert not (band / 'refcat_gaiadr3.fits').exists()

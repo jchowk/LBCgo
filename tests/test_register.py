@@ -959,15 +959,17 @@ def _run_swarp(files, **kw):
 
 
 def test_swarp_writes_mosaic_next_to_inputs(tmp_path, monkeypatch):
+    """Standalone go_swarp: the default name, with the camera, next to the
+    inputs, never in the current directory."""
     d = tmp_path / 'combined' / 'i-SLOAN'
     d.mkdir(parents=True)
     monkeypatch.chdir(tmp_path)               # cwd is NOT the input dir
     files = _mosaic_inputs(d)
     cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
-    assert (d / 'J1619+3342.i.mos.fits').exists()
-    assert (d / 'J1619+3342.i.mos.weight.fits').exists()
-    assert (d / 'J1619+3342.i.mos.swarp.xml').exists()
-    assert not (tmp_path / 'J1619+3342.i.mos.fits').exists()
+    assert (d / 'J1619+3342.lbcr.i.mos.fits').exists()
+    assert (d / 'J1619+3342.lbcr.i.mos.weight.fits').exists()
+    assert (d / 'J1619+3342.lbcr.i.mos.swarp.xml').exists()
+    assert not (tmp_path / 'J1619+3342.lbcr.i.mos.fits').exists()
 
 
 def test_mosaic_header_per_second_units(tmp_path):
@@ -975,7 +977,7 @@ def test_mosaic_header_per_second_units(tmp_path):
     (tmp_path / 'swarp.conf').write_text('BACK_FILTERSIZE 3\n'
                                          'RESAMPLING_TYPE LANCZOS3\n')
     _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
-    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    h = fits.getheader(tmp_path / 'J1619+3342.lbcr.i.mos.fits')
     assert h['BUNIT'] == 'ADU/s'
     assert h['EXPTIME'] == 1.0
     assert h['TEXPTIME'] == pytest.approx(400.0)        # 2 exposures
@@ -990,7 +992,7 @@ def test_mosaic_header_per_second_units(tmp_path):
     assert h['SWBACKFS'] == 3 and h['SWRESAMP'] == 'LANCZOS3'
     assert h['SWVERS'] == '2.41.5' and h['SWFSCALE']
     assert 'LBCGOVER' in h
-    t = Table.read(tmp_path / 'J1619+3342.i.mos.inputs.ecsv')
+    t = Table.read(tmp_path / 'J1619+3342.lbcr.i.mos.inputs.ecsv')
     assert len(t) == 4 and set(t['chip']) == {1, 2}
     np.testing.assert_allclose(sorted(set(t['flxscale'])),
                                [1 / 200., 1.02 / 200.])
@@ -1000,7 +1002,7 @@ def test_mosaic_header_adu_without_per_second_scaling(tmp_path):
     files = _mosaic_inputs(tmp_path, exptime=200.0, fscale_per_s=False)
     _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
                use_fscale=False)
-    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    h = fits.getheader(tmp_path / 'J1619+3342.lbcr.i.mos.fits')
     assert h['BUNIT'] == 'ADU'
     assert h['EXPTIME'] == pytest.approx(200.0)
     assert h['GAIN'] == pytest.approx(1.95 * 2)          # x NCOMBINE
@@ -1013,14 +1015,16 @@ def test_mosaic_header_astrometry_provenance(tmp_path):
     qa = Table({'ref_rms_x': [0.03, 0.04], 'ref_rms_y': [0.02, 0.05],
                 'bad': [False, True]})
     qa.meta.update(astref_catalog='GAIA-DR3', refcat_epoch=2013.96,
-                   refcat_service='GAVO', scamp_version='2.15.0')
+                   refcat_service='GAVO', scamp_version='2.15.0',
+                   sextractor_version='2.28.2')
     qa.write(tmp_path / 'astrometry_qa.ecsv')
     _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
-    h = fits.getheader(tmp_path / 'J1619+3342.i.mos.fits')
+    h = fits.getheader(tmp_path / 'J1619+3342.lbcr.i.mos.fits')
     assert h['ASTRRMS1'] == pytest.approx(0.035)
     assert h['ASTRNBAD'] == 1
     assert h['ASTREFEP'] == pytest.approx(2013.96)
     assert h['ASTREFSV'] == 'GAVO' and h['SCAMPVER'] == '2.15.0'
+    assert h['SEXVERS'] == '2.28.2'
 
 
 # ---------------------------------------------------------------------------
@@ -1219,5 +1223,194 @@ def test_swarp_input_order_is_deterministic(tmp_path):
     conf = str(tmp_path / 'swarp.conf')
     cmd1 = _run_swarp(sorted(files), configfile=conf)
     cmd2 = _run_swarp(shuffled, configfile=conf)
-    ins = lambda c: [a for a in c if a.endswith('.fits') and 'lbcr.' in a]
+    ins = lambda c: [a for a in c if a.endswith('.fits') and 'lbcr.' in a
+                         and '.mos.' not in a]
     assert ins(cmd1) == ins(cmd2) == sorted(files)
+
+
+# ---------------------------------------------------------------------------
+# Launch failures and non-zero exits raise (they used to be printed and
+# swallowed, so a run carried on without catalogs, solutions or a mosaic)
+# ---------------------------------------------------------------------------
+
+def _launch_fails(*args, **kwargs):
+    raise OSError(8, 'Exec format error')
+
+
+def test_sextractor_launch_failure_raises(tmp_path):
+    from LBCgo.lbcregister import go_sextractor
+    f = tmp_path / 'test_1.fits'
+    f.touch()
+    with patch('shutil.which', return_value='/usr/bin/sex'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=_launch_fails):
+        with pytest.raises(RuntimeError,
+                           match='SExtractor could not be started.*Exec format'):
+            go_sextractor(str(f), verbose=False)
+
+
+def test_sextractor_nonzero_exit_raises(tmp_path):
+    from LBCgo.lbcregister import go_sextractor
+    f = tmp_path / 'test_1.fits'
+    f.touch()
+    bad = make_mock_process()
+    bad.wait.return_value = 1
+    with patch('shutil.which', return_value='/usr/bin/sex'), \
+         patch('LBCgo.lbcregister.Popen', return_value=bad):
+        with pytest.raises(RuntimeError, match='SExtractor exited with status 1'):
+            go_sextractor(str(f), verbose=False)
+
+
+def test_scamp_legacy_launch_failure_and_exit_raise(tmp_path):
+    from LBCgo.lbcregister import go_scamp
+    bad = make_mock_process()
+    bad.wait.return_value = 2
+    with patch('shutil.which', return_value='/usr/bin/scamp'):
+        with patch('LBCgo.lbcregister.Popen', side_effect=_launch_fails):
+            with pytest.raises(RuntimeError, match='SCAMP could not be started'):
+                go_scamp(str(tmp_path / 'test_1.fits'), verbose=False)
+        with patch('LBCgo.lbcregister.Popen', return_value=bad):
+            with pytest.raises(RuntimeError, match='SCAMP exited with status 2'):
+                go_scamp(str(tmp_path / 'test_1.fits'), verbose=False)
+
+
+def test_joint_scamp_launch_failure_raises(tmp_path):
+    from LBCgo.lbcregister import go_scamp_joint
+    files = _joint_setup(tmp_path, n_exp=1)
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=_launch_fails):
+        with pytest.raises(RuntimeError, match='SCAMP could not be started'):
+            go_scamp_joint(files, verbose=False)
+
+
+def test_swarp_launch_failure_raises(tmp_path):
+    from LBCgo.lbcregister import go_swarp
+    f = write_lbc_file(tmp_path, 'img1_1.fits', imagetyp='object',
+                       filter_name='g-SLOAN', nx=NX_SCIENCE)
+    with patch('shutil.which', return_value='/usr/bin/swarp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=_launch_fails):
+        with pytest.raises(RuntimeError, match='SWarp could not be started'):
+            go_swarp([str(f)], verbose=False)
+
+
+def test_astromatic_version(tmp_path, monkeypatch):
+    """Parsed from '<tool> -v' of the executable the pipeline would run;
+    None when the tool is absent or prints no version."""
+    from LBCgo import lbcregister
+    exe = tmp_path / 'sex'
+    exe.write_text('#!/bin/sh\necho "SExtractor version 2.28.2 (2025-01-01)"\n')
+    exe.chmod(0o755)
+    monkeypatch.setattr(lbcregister, 'find_astromatic_tool',
+                        lambda tool: str(exe))
+    assert lbcregister.astromatic_version('sex') == '2.28.2'
+    exe.write_text('#!/bin/sh\necho nothing\n')
+    assert lbcregister.astromatic_version('sex') is None
+    monkeypatch.setattr(lbcregister, 'find_astromatic_tool', lambda tool: None)
+    assert lbcregister.astromatic_version('sex') is None
+
+
+def test_joint_scamp_records_sextractor_version(tmp_path, monkeypatch):
+    from LBCgo import lbcregister
+    files = _joint_setup(tmp_path, n_exp=1)
+    monkeypatch.setattr(lbcregister, 'astromatic_version',
+                        lambda tool: {'sex': '2.28.2'}.get(tool))
+
+    def fake_scamp(cmd, **kw):
+        for cat in [c for c in cmd if c.endswith('_exp.cat')]:
+            (Path(kw['cwd']) / cat.replace('.cat', '.head')).write_text(
+                'CRPIX1  = 1\nEND\nCRPIX1  = 2\nEND\n')
+        return make_mock_process()
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp), \
+         patch('LBCgo.lbcregister.scamp_qa_table',
+               return_value=Table({'bad': [False]})):
+        qa = lbcregister.go_scamp_joint(files, num_iterations=2,
+                                        verbose=False, qa_file=None,
+                                        local_refcat=False)
+    assert qa.meta['sextractor_version'] == '2.28.2'
+
+
+def test_register_shares_gaia_cache_per_target(tmp_path):
+    """go_register points go_scamp_joint's Gaia cache at the target
+    directory (<object>/), the parent of the filter directory; an explicit
+    scamp_args value wins."""
+    from LBCgo.lbcregister import go_register
+    fdir = tmp_path / 'J1619+3342' / 'g-SLOAN'
+    fdir.mkdir(parents=True)
+    _joint_setup(fdir, n_exp=1)
+    with patch('LBCgo.lbcregister.go_scamp_joint') as joint:
+        go_register([str(fdir) + '/'], lbc_chips=[1, 2], do_sextractor=False,
+                    do_swarp=False, verbose=False)
+    assert joint.call_args[1]['refcat_cache_dir'] == str(tmp_path / 'J1619+3342')
+    with patch('LBCgo.lbcregister.go_scamp_joint') as joint:
+        go_register([str(fdir)], lbc_chips=[1, 2], do_sextractor=False,
+                    do_swarp=False, verbose=False,
+                    scamp_args={'refcat_cache_dir': str(tmp_path)})
+    assert joint.call_args[1]['refcat_cache_dir'] == str(tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# Mosaic name and location: <image_directory>/<object>/
+# <object>.<camera>.<filter>.mos.fits
+# ---------------------------------------------------------------------------
+
+def test_mosaic_name_camera(tmp_path):
+    from LBCgo.lbcregister import mosaic_name
+    # From INSTRUME (LBC spellings), whatever the file name
+    a = write_lbc_file(tmp_path, 'x_1.fits', filter_name='SDT_Uspec',
+                       object_name='NGC 891')
+    with fits.open(a, mode='update') as h:
+        h[0].header['INSTRUME'] = 'LBC_BLUE'
+    assert mosaic_name([str(a)]) == 'NGC891.lbcb.Uspec.mos.fits'
+    # From the file-name prefix
+    b = write_lbc_file(tmp_path, 'lbcr.20140629.000001_1.fits',
+                       filter_name='V-BESSEL', object_name='J1435+3604')
+    c = write_lbc_file(tmp_path, 'lbcb.20140629.000001_1.fits',
+                       filter_name='V-BESSEL', object_name='J1435+3604')
+    assert mosaic_name([str(b)]) == 'J1435+3604.lbcr.V.mos.fits'
+    # Inputs from both cameras are named as such, not as one of them
+    assert mosaic_name([str(b), str(c)]) == 'J1435+3604.lbcb+lbcr.V.mos.fits'
+    # Unknown camera: left out
+    d = write_lbc_file(tmp_path, 'img_1.fits', filter_name='g-SLOAN',
+                       object_name='T')
+    assert mosaic_name([str(d)]) == 'T.g.mos.fits'
+
+
+def test_register_writes_mosaic_to_target_directory(tmp_path):
+    """go_register: working files stay in <object>/<filter>/, the mosaic
+    goes to <object>/; swarp_args can override."""
+    from LBCgo.lbcregister import go_register
+    target = tmp_path / 'J1619+3342'
+    fdir = target / 'i-SLOAN'
+    fdir.mkdir(parents=True)
+    _mosaic_inputs(fdir)
+
+    def run(**kw):
+        with patch('shutil.which', return_value='/usr/bin/swarp'), \
+             patch('LBCgo.lbcregister.Popen', side_effect=_fake_swarp):
+            go_register([str(fdir)], lbc_chips=[1, 2], do_sextractor=False,
+                        do_scamp=False, verbose=False,
+                        swarp_args=dict(configfile=str(tmp_path / 'swarp.conf'),
+                                        **kw))
+    run()
+    name = 'J1619+3342.lbcr.i.mos'
+    for suffix in ('.fits', '.weight.fits', '.swarp.xml', '.inputs.ecsv'):
+        assert (target / (name + suffix)).exists(), suffix
+        assert not (fdir / (name + suffix)).exists(), suffix
+    run(output_directory=str(fdir))
+    assert (fdir / (name + '.fits')).exists()
+
+
+def test_mosaic_header_qa_read_from_filter_directory(tmp_path):
+    """With the mosaic in the target directory, the astrometry QA (in the
+    filter directory, next to the inputs) still reaches its header."""
+    target = tmp_path / 'J1619+3342'
+    fdir = target / 'i-SLOAN'
+    fdir.mkdir(parents=True)
+    files = _mosaic_inputs(fdir)
+    qa = Table({'ref_rms_x': [0.03], 'ref_rms_y': [0.02], 'bad': [False]})
+    qa.write(fdir / 'astrometry_qa.ecsv')
+    _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+               output_directory=str(target))
+    h = fits.getheader(target / 'J1619+3342.lbcr.i.mos.fits')
+    assert h['ASTRRMS1'] == pytest.approx(0.03) and h['ASTRNBAD'] == 0
