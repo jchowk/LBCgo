@@ -1,8 +1,9 @@
 """Quick-look QA of the mosaics of one target (one panel per filter).
 
-After a reduction, `make_quicklook` looks in each filter subdirectory of a
-target directory for a SWarp mosaic (``*.mos.fits``) and writes, next to
-them:
+After a reduction, `make_quicklook` finds the SWarp mosaic of each filter
+subdirectory of a target directory (``*.mos.fits`` in the target directory
+with that ``FILTER``, as `go_register` writes them, or in the filter
+directory itself, as older runs did) and writes, in the target directory:
 
 - ``<target>.quicklook.pdf``: per filter, the binned mosaic (top) and a map
   of the source-masked sky in 128-pixel cells in units of the per-pixel
@@ -43,10 +44,46 @@ GOOD_WEIGHT = 0.7     # well covered: weight > GOOD_WEIGHT x median weight
 DISPLAY_BIN = 4       # block size of the displayed image
 
 
+def _mosaic_of(path, filter_directory):
+    """True if the mosaic at `path` was made from `filter_directory`.
+
+    Its ``.inputs.ecsv`` sidecar (written by go_swarp) lists the input
+    chips: the mosaic belongs to the filter directory holding them. Without
+    the sidecar, its ``FILTER`` must name the directory; LBC chip headers
+    truncate ``FILTER`` to 8 characters (``SDT_Uspec`` -> ``SDT_Uspe``),
+    and SWarp may copy that, so an 8-character value matches as a prefix.
+    """
+    inputs = Path(os.path.splitext(str(path))[0] + '.inputs.ecsv')
+    if inputs.exists():
+        try:
+            files = Table.read(inputs)['file']
+            return len(files) > 0 and (filter_directory / str(files[0])).exists()
+        except Exception:
+            pass
+    try:
+        value = str(fits.getheader(path).get('FILTER', '')).strip()
+    except Exception:
+        return False
+    name = filter_directory.name
+    return bool(value) and (value == name or
+                            (len(value) == 8 and name.startswith(value)))
+
+
 def find_mosaic(filter_directory):
-    """Newest ``*.mos.fits`` in a directory (not its weight), or None."""
-    mosaics = [p for p in Path(filter_directory).glob('*.mos.fits')
+    """Newest mosaic of a filter directory (not a weight map), or None.
+
+    Looks in the filter directory itself (mosaics of older runs) and in its
+    parent, the target directory, where `go_register` writes them, for a
+    ``*.mos.fits`` made from this directory's chips (`_mosaic_of`).
+    """
+    # Absolute: Path('.').parent and Path('.').name are useless
+    filter_directory = Path(os.path.abspath(filter_directory))
+    mosaics = [p for p in filter_directory.glob('*.mos.fits')
                if not p.name.endswith('.weight.fits')]
+    if filter_directory.is_dir():
+        mosaics += [p for p in filter_directory.parent.glob('*.mos.fits')
+                    if not p.name.endswith('.weight.fits')
+                    and _mosaic_of(p, filter_directory)]
     if not mosaics:
         return None
     return max(mosaics, key=lambda p: p.stat().st_mtime)
@@ -347,8 +384,8 @@ def make_quicklook(target_directory, output_directory=None, verbose=True):
     ----------
     target_directory : str or Path
         A ``<image_directory>/<object>/`` directory as made by
-        `make_targetdirectories`; each filter subdirectory with a
-        ``*.mos.fits`` mosaic gets a column.
+        `make_targetdirectories`; each filter subdirectory with a mosaic
+        (`find_mosaic`) gets a column.
     output_directory : str or Path or None, optional
         Where to write ``<object>.quicklook.pdf/.ecsv``. Default: the target
         directory.

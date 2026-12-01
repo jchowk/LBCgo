@@ -16,15 +16,19 @@ consuming (plan §1.1, D8).
 | Stage | Content | Section | Status |
 |---|---|---|---|
 | Phase 0 | Astromatic path brought to its best state on synthetic tests | §2 | done (record below) |
-| A | Robustness to known failure modes; first real-data checks | §3 | open |
+| A | Robustness to known failure modes; first real-data checks | §3 | open (A1, A4–A6, A13, A15, A16, A18 done) |
 | B | Validation harness and baseline numbers on V1–V6 | §4 | open |
 | C | Extended-target mode (science sky model feeding SExtractor and SWarp) | §5 | open (SExtractor hook done) |
+| D | Photometric flatness across the mosaic and flux calibration (Gaia) | §6 | open |
 | later | Static distortion model, native back-end | plan §6 | deferred |
 
 A and B interleave: the harness is how A's fixes are checked on real data.
 Order within them: the items that stop a real-data run (A1–A4), then the
 harness on V3 (typical field), then the remaining A items as V3–V6 expose
-them, then C on V4.
+them, then C on V4. Stage D (added 2026-12-01 from the J1619+3342 and
+J1435+3604 re-reductions) can start with its diagnostics (D1, D2) on
+existing reductions; its star flat (D3) needs the rich V1/V2 data of
+Stage B. Its rank against B and A2 is for the PI to set.
 
 Execution: real-data runs happen on the PI's machine (data volume; cloud
 sessions cannot reach Gaia/VizieR, plan §10). Code and synthetic tests can
@@ -134,9 +138,14 @@ SCAMP 2.15.0 (conda-forge); the 2.14.1 binary in `/usr/local/bin` is broken
       2012.0 (rms PM 12.7, max 50 mas/yr): residual vs truth with
       `FIELDS_AVERAGE` median (−1, +2) mas, same rms as the zero-PM case
       (23/70 mas, limited by the simulation); with `ORIGINAL` the
-      high-PM stars sit at a median (−48, −35) mas. **Still to check** (Stage A, §3): that
-      real chip headers carry `DATE-OBS` (the simulation had both it and
-      `MJD-OBS`; LBC headers have `MJD_OBS`, underscore).
+      high-PM stars sit at a median (−48, −35) mas. Real chip headers had
+      only `MJD_OBS`/`DATE_OBS` (underscores), so SCAMP used epoch 0.0;
+      fixed in A5. **Superseded (2026-11-30):** VizieR's `/viz-bin/`
+      interface, which SCAMP's catalog client uses, is gone, so
+      `go_scamp_joint` now queries Gaia DR3 itself (`LBCgo/refcat.py`) and
+      passes a local `ASTREF_CATALOG FILE`; SCAMP 2.15.0 ignores proper
+      motions and `OBSDATE` in such a file, so `refcat` propagates the
+      positions to the mean field epoch (J1619 issue log, items 4–6).
 - Validation numbers (2016.0 epoch, no PM, 3 exposures × 2 chips, ~100
   Gaia stars/chip): median residual vs truth (−1, 0) mas; rms 23 (RA) / 69
   (Dec) mas, dominated by the simulation's centroiding of ~90 faint stars.
@@ -241,29 +250,80 @@ Stops a real-data run:
       that strip.
 
 Correctness on real data:
-- [ ] **A5. Epoch for proper motions.** SCAMP's `FIELDS_AVERAGE` needs the
+- [x] **A5. Epoch for proper motions.** SCAMP's `FIELDS_AVERAGE` needs the
       epoch from `DATE-OBS`/`MJD-OBS`; LBC headers have `MJD_OBS`
       (underscore). Check what real chip headers carry after
       `go_extractchips`; if needed write `MJD-OBS` (and `DATE-OBS`) into the
       chip headers. Verify on V3 that high-proper-motion stars match.
-- [ ] **A6. Partial readouts / test images.** Detect frames whose size or
+      Done (PR #30): `go_extractchips` writes `MJD-OBS`/`DATE-OBS` from
+      `MJD_OBS`/`DATE_OBS`; SCAMP then shows the field epochs (J1619:
+      2013.4 and 2014.5). `go_scamp_joint` falls back to `ASTREFEPOCH_TYPE
+      ORIGINAL` with a warning if an epoch is missing or outside 2005–now.
+      Positions are propagated to the mean field epoch by `refcat` (SCAMP
+      ignores proper motions in a local catalog).
+- [x] **A6. Partial readouts / test images.** Detect frames whose size or
       `TRIMSEC` differs from the full 2304 × 4608 layout; skip them with a
       message (or process consistently with A4).
+      Checked on J1619 2013-06-06: the sky-flat exposure tests (one
+      extension, a 2304 × 257 window on chip 2, `LBCOBNAM=SkyFlatTest_*`)
+      are excluded by `lbcgo`'s `SkyFlatTest` filter (and their
+      `OBJECT=Flat` keeps them out of `make_flatfield`). Done (2026-12-01)
+      for unlabelled ones: `lbcproc.partial_readouts` flags frames whose
+      first chip's shape differs from the run's usual shape for that
+      camera (and unreadable frames); `lbcgo` skips them with one
+      `LBCgoWarning`. Frames with fewer but full-size chips are not
+      partial readouts; they are A2's.
 - [ ] **A7. Unmatched flats.** Object frames with no flat in their filter,
       or flats with no object frames, need explicit handling (skip with a
       message, or accept a user-supplied master flat).
-- [ ] **A8. V-BESSEL shared by both cameras.** Key flats and output
-      directories on (channel, filter) using `detector.lbc_channel`, so one
-      run can hold LBCB and LBCR data with the same filter name.
+- [ ] **A8. Flats and outputs keyed by camera and observing run.**
+      (Was "V-BESSEL shared by both cameras"; generalized after J1619,
+      issue log items 1 and 3a; decided 2026-12-01.)
+      - *Camera:* `make_flatfield` selects flats by filter only and writes
+        `flat.<filter>.fits`; r-SLOAN, V-BESSEL and others exist for both
+        cameras. A joint run stacks both cameras' flats; separate runs in
+        one `image_directory` reuse the first camera's flat without a
+        word. Key flat selection and names on (camera, filter), camera from
+        `detector.lbc_channel`: `flat.<lbcb|lbcr>.<filter>.fits`. The
+        target directories need the camera too: SCAMP groups an instrument
+        by `ASTRINSTRU_KEY FILTER`, so two cameras' chips in one
+        `<object>/<filter>/` would be solved as one instrument and co-added.
+        (Mosaic names already carry the camera, A16.)
+      - *Observing run:* `make_flatfield` stacks every flat of the filter in
+        `raw_directory`. LBCB chip ratios changed by 2–3% between 2013 and
+        2014 (J1619 g `FLTRELn` 0.861/1/0.939/0.954 → 0.886/1/0.961/0.985);
+        the gain changes of the detector table explain at most a third of
+        that (chip 1 +1.0%, chip 3 +0.6%, chip 4 +0.1% of +2.9/+2.3/+3.3%).
+        Pooling within a run is safe (2014 g flats from three nights agree
+        to ≤ 0.1%). Rule: flats within ±30 days of a science frame belong
+        to its run; give each science frame the master of its run. If a
+        run has no flats in a filter, fall back to the nearest flats with a
+        warning (observers occasionally take none). Record the date range
+        of the flats in the master header (and warn when it exceeds the
+        window).
+      - Tests: synthetic r flats from both cameras; flats from two epochs
+        with different chip ratios.
 - [ ] **A9. Bad astrometric fits.** `astrometry_qa.ecsv` sets `bad`/
-      `reason`, but `go_register` only prints the count. Decide the action
-      (default proposal: exclude bad chips from the SWarp input with a
-      warning; option to keep them) and tune `max_ref_rms`/`min_xy_contrast`
-      on V3/V6. Resolves the ToDo "Auto-identify bad astrometric fits".
+      `reason`, but `go_register` only prints the count. Decided
+      (2026-12-01): leave flagged chips out of the SWarp input by default,
+      with a warning and a record in the mosaic header and
+      `.mos.inputs.ecsv` (option to keep them). The per-chip check against
+      the reference stars (`chip_astrometry_qa`, PR #30) is what makes this
+      safe to automate. Warnings must not drown in LBCgo's per-file output
+      (see the logging item in `LBCgo/00ToDo.md`). Still to do: tune
+      `max_ref_rms`/`min_xy_contrast` and the per-chip thresholds on more
+      fields. Resolves the ToDo "Auto-identify bad astrometric fits".
 - [ ] **A10. Flux scale and unit.** Check that SCAMP `FLXSCALE` values are
       sensible on V3 (compare with the ratio of matched-star fluxes and
       with `EXPTIME`), and make the coadd unit ADU/s (PI preference, plan
       §11 item 4), recorded as `BUNIT`.
+      Partly done (PR #30): on J1619 `FLXSCALE` ≈ 1/EXPTIME × a relative
+      transparency factor of 0.94–1.04, so the co-add is in ADU/s;
+      `_finalize_mosaic` writes `BUNIT = 'ADU/s'`, `EXPTIME = 1`,
+      `TEXPTIME`, an effective `GAIN` and provenance. Still to do: the
+      comparison with the ratio of matched-star fluxes. SCAMP's
+      `FLXSCALE` is per exposure, so it cannot absorb chip-to-chip flux
+      offsets (Stage D).
 - [ ] **A11. Mask thresholds.** Tune `badpix_threshold`/`vignette_threshold`
       on real LBCB/LBCR flats (defaults 0.2 / 0.5 are untested on real
       data). Tune per camera: the LBCR corrector's larger field was designed
@@ -292,7 +352,36 @@ Correctness on real data:
       and `go_overscan`'s `overscan_axis=1` is right for all chips. Record
       chip 4's CD matrix for plan §6.3.2. Also verify the positions of all
       four chips relative to chip 2 from their headers (plan §11 item 2).
-
+- [x] **A15. Tool failures were swallowed.** `go_swarp`, `go_scamp`,
+      `go_scamp_joint` and `go_sextractor` printed `Oops: …` and returned
+      None when a tool could not be started, so a run carried on without
+      its mosaic, solutions or catalogs; SExtractor's exit status was not
+      checked at all. Done (2026-12-01): a failure to start and a non-zero
+      exit raise `RuntimeError` for all four.
+- [x] **A16. Where the final products go.** Before PR #30, `go_swarp`
+      wrote `<object>.<filter>.mos.fits` to Python's current directory;
+      PR #30 put it next to the input chips, among the working files.
+      Decided and done (2026-12-01): `go_register` writes the mosaic, its
+      weight map and provenance sidecars to the target directory
+      `<image_directory>/<object>/` (with the quick look), named
+      `<object>.<camera>.<filter>.mos.fits` (camera `lbcb`/`lbcr`, from
+      `INSTRUME`/`DETECTOR` or the file prefix; `lbcb+lbcr` if mixed);
+      working files stay in `<object>/<filter>/`. Standalone `go_swarp`
+      keeps its default next to the inputs (`output_directory` to change
+      it). No links into the raw directory (raw data stays read-only).
+- [ ] **A17. Common output grid across bands (opt-in).** Per-band mosaics
+      have their own median pixel scale and footprint. Option (off by
+      default, since bands and cameras are often reduced at different
+      times): one grid per target (fixed scale, union of the footprints)
+      given to SWarp as the output header, so colour work needs no
+      resampling. Re-runs must reuse the stored grid.
+- [x] **A18. One Gaia query per target.** Each band directory queried and
+      cached Gaia separately. Done (2026-12-01): `go_register` caches the
+      raw query in `<object>/refcat_gaiadr3.fits` for all bands (the
+      epoch-propagated LDAC stays per band); a cache that does not cover a
+      band is re-queried over the cone enclosing both when they overlap
+      (≤ 1.5× the larger), so it only grows. The SExtractor version is now
+      recorded too (`astrometry_qa.ecsv` metadata, mosaic `SEXVERS`).
 ## 4. Stage B — validation harness and baseline
 
 The harness (`LBCgo/register/qa.py`) is written against the astromatic
@@ -334,8 +423,10 @@ Run order: V3 (typical field; shakes out Stage A), V5 (missing chip), V6
 data later calibrate the distortion), V4 (NGC 891, before and after
 Stage C).
 
-- [ ] `register/refcat.py` with a mocked query in tests; add `astroquery`
-      to the dependencies.
+- [x] `register/refcat.py` with a mocked query in tests; add `astroquery`
+      to the dependencies. Done as `LBCgo/refcat.py` (PR #30), already used
+      by SCAMP (see §2.4): ESA archive with GAVO/IRSA/NOIRLab fallbacks,
+      cached cone, RUWE/5–6-parameter cuts, propagation to the field epoch.
 - [ ] `register/qa.py`: metrics above from the chip images, the SCAMP
       `.head` files and the SWarp coadd; ECSV + figures.
 - [ ] Real-data tests marked `@pytest.mark.realdata`, skipped unless
@@ -429,7 +520,59 @@ Resolves the ToDo items "Alignment in presence of extended sources" and
 "Background estimation in presence of extended sources" for the astromatic
 path.
 
-## 6. Later: distortion model and native back-end
+## 6. Stage D — photometric flatness and flux calibration
+
+Added 2026-12-01 from the re-reductions of J1619+3342 (2013.06, 2014.06)
+and J1435+3604 (2014.06) (issue log items 3, 9, 11, 17). The mosaic-wide
+flat normalization (PR #30) removed chip-to-chip steps of up to 14%, but
+stars still measure 1–5% differently from chip to chip:
+
+- Same sign pattern on both cameras and in g, r, i: chips 2 and 3 measure
+  stars fainter, chips 1 and 4 brighter. Chip 2 − chip 1: i 0.015, r
+  0.031, g 0.051 mag (J1619), growing toward the blue; U-spec does not
+  follow the trend (but U is an extrapolation of the Gaia colour fit).
+- Partly field-dependent: J1435 i chip 2 +0.045 mag vs J1619 +0.011 with
+  the same flat; g and r reproduce between the fields.
+- Separate from the residual *sky* steps (≲ 2.6%, mostly additive or
+  illumination; SWarp's background mesh removes them).
+- Reading: illumination of the twilight flats (scattered light, a sky
+  gradient), possibly with a field-dependent scattered-light part; chip 2
+  is the central chip. SCAMP's `FLXSCALE` is per exposure and cannot absorb
+  per-chip offsets.
+
+Tasks:
+- [ ] **D1. Diagnostics before a fix.** (a) Rule out measurement: repeat
+      the per-chip zero points with a large fixed aperture (`MAG_APER`,
+      ≳ 5 × FWHM) instead of `MAG_AUTO` (chip 4 has the sharpest PSF). (b)
+      Fit a smooth function of focal-plane position as well as per-chip
+      constants: a smooth (radial) term means an illumination correction is
+      needed; per-chip constants alone would leave gradients within chips.
+      (c) Per camera, filter, run, and across fields.
+- [ ] **D2. Zero-point record.** Per filter and run, an ECSV with one row
+      per (exposure, chip): zero point, error, N stars, colour terms,
+      seeing, airmass; first with Gaia G + BP−RP (as in the issue log,
+      `qa_chip_zeropoints.py`). Grows into a calibration product under
+      `calibration/`, as for gain/read noise. Report it in the quick look.
+- [ ] **D3. Illumination correction ("star flat").** Per camera, filter and
+      run, from many dithered exposures (the V1/V2 fields of Stage B): a
+      multiplicative focal-plane map applied with the flat. Keep it
+      separate from the additive sky (Stage C, `register/sky.py`).
+- [ ] **D4. Per-field correction.** For the field-dependent part: a per-chip
+      factor from Gaia stars in the field, written as a chip `FLXSCALE`
+      factor in the `.head` before SWarp (or folded into the zero point).
+- [ ] **D5. Absolute calibration from Gaia XP synthetic photometry.**
+      LBC passbands per camera (filter × CCD QE × optics × standard
+      atmosphere); GaiaXPy (`generate`/`calibrate`, or GSPC for SDSS-like
+      bands); XP spectra exist for G ≲ 17.65, so check the overlap with
+      unsaturated LBC stars; extinction from airmass. g, r, i, z, V, B lie
+      inside XP's 330–1050 nm; U-spec and U-Bessel are marginal (flag them),
+      Y is outside. Output: per-chip or per-exposure `MAGZERO`/`PHOTZP` in
+      the `.head` and mosaic header. References in `references/`
+      (Gaia Collaboration 2023 synthetic photometry; BEST star photometry).
+      Resolves the ToDo "BESTstars / Gaia XRP spectra for photometric
+      calibration".
+
+## 7. Later: distortion model and native back-end
 
 Plan §6.3.2 (static per-chip distortion, D2) and the rest of plan §6. To be
 carved out into its own planning document when that work starts; the V1/V2

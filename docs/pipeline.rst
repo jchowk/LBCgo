@@ -116,8 +116,10 @@ containing the WCS solution. SCAMP is run iteratively (default 3 iterations)
 with progressively tighter tolerance parameters to improve the astrometric fit.
 
 **SWarp** (:func:`~LBCgo.lbcregister.go_swarp`): Resamples each chip image
-onto a common grid and co-adds them into a final mosaic. Output files are named
-``<object>.<filter>.mos.fits`` with a companion weight map. By default it uses
+onto a common grid and co-adds them into a final mosaic,
+``<object>.<camera>.<filter>.mos.fits`` with a companion weight map;
+:func:`~LBCgo.lbcregister.go_register` writes it to the target directory
+(``<target>/``), one level above the chips. By default it uses
 the per-chip weight maps, the SCAMP ``FLXSCALE`` flux scaling and a
 sigma-clipped weighted mean (``combine_type='CLIPPED'``); the background mesh is
 512 px (115"), which tiles the LBC chips and keeps nearly all the light of

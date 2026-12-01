@@ -104,7 +104,15 @@ Output products
 
 After a full reduction run, the working directory contains:
 
-- ``<target>/<filter>/`` — flat-fielded individual chip images (``*_1.fits`` … ``*_4.fits``)
-- ``<target>/<filter>/<object>.<filter>.mos.fits`` — astrometrically registered co-add (if ``do_astrometry=True``)
-- ``<target>/<filter>/<object>.<filter>.mos.weight.fits`` — corresponding weight map
+- ``<target>/`` — the final products of each target (if ``do_astrometry=True``):
+
+  - ``<object>.<camera>.<filter>.mos.fits`` — astrometrically registered co-add,
+    e.g. ``J1619+3342.lbcr.i.mos.fits`` (camera ``lbcb`` or ``lbcr``)
+  - ``<object>.<camera>.<filter>.mos.weight.fits`` — its weight map
+  - ``.mos.inputs.ecsv`` and ``.mos.swarp.xml`` — provenance of each co-add
+  - ``<target>.quicklook.pdf`` / ``.ecsv`` — quick-look QA of all its mosaics
+
+- ``<target>/<filter>/`` — working files: flat-fielded chip images
+  (``*_1.fits`` … ``*_4.fits``) with their mask/weight maps, SExtractor
+  catalogs, SCAMP ``.head`` files and check plots, ``astrometry_qa.ecsv``
 - ``data/`` — intermediate files (overscan-corrected, flat-fielded MEF images)

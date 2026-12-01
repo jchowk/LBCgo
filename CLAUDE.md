@@ -54,6 +54,8 @@ lbcproc.lbcgo(data_dir, ...)
    - `go_scamp()` → astrometric calibration against GAIA-DR3
    - `go_swarp()` → resample and co-add
 
+**Output layout:** products of a target (mosaics `<object>.<lbcb|lbcr>.<filter>.mos.fits`, weights, `.mos.inputs.ecsv`/`.mos.swarp.xml`, quick look, shared Gaia cache) in `<image_directory>/<object>/`; working files (chips, sidecars, catalogs, `.head`, `astrometry_qa.ecsv`) in `<object>/<filter>/`; intermediates in `<image_directory>/data/`.
+
 **Key files:**
 - `LBCgo/lbcproc.py` — main reduction pipeline (~1500 lines)
 - `LBCgo/lbcregister.py` — astrometric registration (~1200 lines; astromatic path, still the default)
@@ -75,7 +77,7 @@ Not part of the installed package. One subdirectory per calibration product *ver
 
 ## Planning docs
 
-`docs/planning/registration_migration_plan.md` is the master plan, planning only (§1.1 = order of work; §2 = PI decisions not to re-litigate, D8 = astromatic path first, distortion last). `docs/planning/astromatic_path_plan.md` holds the current work (stages A–C) and its checkboxes. `docs/detector_gain_rdnoise.md` is the record of the gain/read-noise work. `docs/planning/claude_handoff.md` holds working notes and verified LBC facts (e.g. chip 4 is rotated only in its WCS; the raw readout layout and `overscan_axis=1` are the same for all chips). Read the plan, the astromatic plan and the handoff before registration or detector work.
+`docs/planning/registration_migration_plan.md` is the master plan, planning only (§1.1 = order of work; §2 = PI decisions not to re-litigate, D8 = astromatic path first, distortion last). `docs/planning/astromatic_path_plan.md` holds the current work (stages A–C, and D: photometric flatness/calibration) and its checkboxes. `docs/detector_gain_rdnoise.md` is the record of the gain/read-noise work. `docs/planning/claude_handoff.md` holds working notes and verified LBC facts (e.g. chip 4 is rotated only in its WCS; the raw readout layout and `overscan_axis=1` are the same for all chips). Read the plan, the astromatic plan and the handoff before registration or detector work.
 
 ## Known Limitations (from README/ToDo)
 

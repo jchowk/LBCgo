@@ -122,6 +122,27 @@ def cache_covers(meta, center, radius):
     return need <= r0 + 1e-9
 
 
+# A cached cone and a new one are merged into their enclosing cone only if
+# that is at most this many times the larger of the two (same target).
+CACHE_MAX_GROWTH = 1.5
+
+
+def enclosing_cone(center1, radius1, center2, radius2):
+    """Smallest cone containing both cones (centers SkyCoord, radii in deg
+    or angle Quantities); returns (center, radius in deg)."""
+    r1 = u.Quantity(radius1, u.deg).to_value(u.deg)
+    r2 = u.Quantity(radius2, u.deg).to_value(u.deg)
+    d = center1.separation(center2).deg
+    if d + r2 <= r1:
+        return center1, r1 * u.deg
+    if d + r1 <= r2:
+        return center2, r2 * u.deg
+    radius = 0.5 * (d + r1 + r2)
+    center = center1.directional_offset_by(
+        center1.position_angle(center2), (radius - r1) * u.deg)
+    return SkyCoord(center.ra, center.dec, frame='icrs'), radius * u.deg
+
+
 def query_gaia_dr3(center, radius, cache_file=None, services=GAIA_SERVICES,
                    cache_slack=0.0 * u.deg, verbose=True):
     """Gaia DR3 sources within `radius` of `center` (ADQL cone).
@@ -135,6 +156,13 @@ def query_gaia_dr3(center, radius, cache_file=None, services=GAIA_SERVICES,
     or one without the cone recorded) the query is run and the result
     written to `cache_file`. `cache_slack` shrinks the cone that the cache
     must contain (e.g. part of a safety margin already added to `radius`).
+
+    A cache that does not cover the field is replaced by a new query. If
+    the cached and requested cones overlap closely (their enclosing cone is
+    at most `CACHE_MAX_GROWTH` times the larger of the two), the enclosing
+    cone is queried, so a cache shared by the bands of one target only
+    grows instead of alternating between their footprints; otherwise only
+    the requested cone is queried.
     """
     if cache_file is not None and os.path.exists(cache_file):
         cached = Table.read(cache_file)
@@ -143,6 +171,17 @@ def query_gaia_dr3(center, radius, cache_file=None, services=GAIA_SERVICES,
             if verbose:
                 print('Reading cached Gaia DR3 catalog {0}'.format(cache_file))
             return cached
+        try:
+            r_cached = float(cached.meta['RADIUS'])
+            c_union, r_union = enclosing_cone(
+                SkyCoord(float(cached.meta['CEN_RA']),
+                         float(cached.meta['CEN_DEC']), unit='deg'),
+                r_cached, center, radius)
+            larger = max(r_cached, u.Quantity(radius, u.deg).to_value(u.deg))
+            if r_union.to_value(u.deg) <= CACHE_MAX_GROWTH * larger:
+                center, radius = c_union, r_union
+        except (KeyError, TypeError, ValueError):
+            pass   # cone not recorded: query the requested one only
         if verbose:
             print('Cached Gaia DR3 catalog {0} does not cover this field; '
                   'querying again'.format(cache_file))
@@ -329,18 +368,23 @@ def _space_pad_imhead(filename):
 
 def build_scamp_refcat(chip_files, directory, basename='refcat_gaiadr3',
                        margin=1.0 * u.arcmin, ruwe_max=1.4,
-                       gmag_range=(None, None), epoch='auto', verbose=True):
+                       gmag_range=(None, None), epoch='auto', verbose=True,
+                       cache_dir=None):
     """Query (or reuse) Gaia DR3 for the chips' footprint and write the
     SCAMP reference catalog ``<directory>/<basename>.ldac``.
 
     Positions are propagated to `epoch` (Julian yr): ``'auto'`` (default) is
     the mean ``MJD-OBS`` of the chips, falling back to J2016.0 with a
     warning if any epoch is missing or implausible; None keeps J2016.0.
-    The raw query result is cached as ``<basename>.fits``; delete it to
-    re-query. Returns the path of the LDAC catalog.
+    The raw query result is cached as ``<cache_dir>/<basename>.fits``
+    (`cache_dir` defaults to `directory`; `go_register` uses the target
+    directory, so all bands of a target share one query); delete it to
+    re-query. The LDAC catalog stays in `directory`, since its epoch is that
+    of these chips. Returns the path of the LDAC catalog.
     """
     center, radius = footprint_from_chips(chip_files, margin=margin)
-    cache = os.path.join(directory, basename + '.fits')
+    cache = os.path.join(cache_dir if cache_dir is not None else directory,
+                         basename + '.fits')
     # Reuse a cached catalog if it covers the chips with at least half the
     # safety margin (a re-run with one exposure fewer shifts the cone by a
     # few arcsec but needs no new stars).

@@ -450,8 +450,9 @@ def test_register_recovers_true_wcs(tmp_path):
             assert abs(hdr['CD2_1']) > 100 * abs(hdr['CD2_2']), (e, c)
 
     image, _, px, py, sel = _mosaic_stars(
-        fdir / f'{OBJECT}.g.mos.fits',          # mosaics go next to the inputs
-        fdir / f'{OBJECT}.g.mos.weight.fits', stars)
+        # products in the target directory, camera in the name
+        fdir.parent / f'{OBJECT}.lbcb.g.mos.fits',
+        fdir.parent / f'{OBJECT}.lbcb.g.mos.weight.fits', stars)
     assert sel.sum() >= 10
     cx, cy, _ = _measure(image, px, py)
     assert np.max(np.hypot(cx - px, cy - py)) * 0.225 < 0.15

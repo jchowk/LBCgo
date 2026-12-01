@@ -197,3 +197,86 @@ def test_flat_is_mosaic_normalized(tmp_path):
     fits.setval(f, 'FLATNORM', value='MOSAIC')
     assert flat_is_mosaic_normalized(f)
     assert not flat_is_mosaic_normalized(tmp_path / 'missing.fits')
+
+
+def _windowed_flat(raw_dir, name, lbcobnam='SkyFlat'):
+    """A one-extension windowed readout (as the sky-flat exposure tests,
+    a strip of chip 2), labelled like a normal sky flat."""
+    p = write_lbc_file(raw_dir, name, imagetyp='flat', filter_name='g-SLOAN',
+                       object_name='SkyFlat', lbcobnam=lbcobnam, n_chips=1,
+                       ny=12, pixel_value=20000.0)
+    return p
+
+
+def test_partial_readouts_by_shape(raw_dir):
+    from LBCgo.lbcproc import partial_readouts
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    _windowed_flat(raw_dir, 'lbcb.20230101.000300.fits')
+    # A co-pointing style file: one chip, but full size -> not partial
+    write_lbc_file(raw_dir, 'lbcb.20230101.000301.fits', n_chips=1)
+    # LBCR frames are compared among themselves
+    _object(raw_dir, 'lbcr.20230101.000001.fits', 'r-SLOAN', nx=120)
+    (raw_dir / 'lbcb.20230101.000302.fits').write_bytes(b'not fits')
+    names = sorted(p.name for p in raw_dir.iterdir())
+    out = partial_readouts(str(raw_dir), names)
+    assert sorted(out) == ['lbcb.20230101.000300.fits',
+                           'lbcb.20230101.000302.fits']
+    assert 'chip shape 100 x 12, full 100 x 50' in out['lbcb.20230101.000300.fits']
+    assert out['lbcb.20230101.000302.fits'].startswith('unreadable')
+
+
+def test_lbcgo_skips_unlabelled_partial_readout(raw_dir, work_dir):
+    """A windowed flat not labelled SkyFlatTest is left out with a warning;
+    before, make_flatfield tried to read chips it does not have."""
+    from LBCgo.exceptions import LBCgoWarning
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    _windowed_flat(raw_dir, 'lbcb.20230101.000300.fits')
+    out = work_dir / 'out'
+    with pytest.warns(LBCgoWarning, match='partial.*000300'):
+        _run(raw_dir, out)
+    with fits.open(out / 'flat.g-SLOAN.fits') as hdul:
+        assert hdul[0].header['NCOMBINE'] == 3
+
+
+def test_partial_readouts_when_windows_outnumber_full_frames(raw_dir):
+    """The full shape is the largest, not the most common: one science
+    frame and one flat among five windows keep their place."""
+    from LBCgo.lbcproc import partial_readouts
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN', n=1)
+    for k in range(5):
+        _windowed_flat(raw_dir, f'lbcb.20230101.00030{k}.fits')
+    names = sorted(p.name for p in raw_dir.iterdir())
+    out = partial_readouts(str(raw_dir), names)
+    assert sorted(out) == [f'lbcb.20230101.00030{k}.fits' for k in range(5)]
+
+
+def test_lbcgo_skips_unreadable_raw_file(raw_dir, work_dir):
+    """A corrupt file in the raw directory is reported and skipped; it
+    used to stop the header scan."""
+    from LBCgo.exceptions import LBCgoWarning
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    (raw_dir / 'lbcb.20230101.000999.fits').write_bytes(b'not a FITS file')
+    out = work_dir / 'out'
+    with pytest.warns(LBCgoWarning, match='000999.fits \\(unreadable'):
+        _run(raw_dir, out)
+    assert (out / 'flat.g-SLOAN.fits').is_file()
+    assert len(_chip_files(out, 'NGC891', 'g-SLOAN')) == N_CHIPS
+
+
+def test_lbcgo_skyflattest_windows_skipped_silently(raw_dir, work_dir):
+    """Labelled SkyFlatTest windows are expected: no warning for them."""
+    import warnings as _w
+    from LBCgo.exceptions import LBCgoWarning
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    _windowed_flat(raw_dir, 'lbcb.20230101.000300.fits',
+                   lbcobnam='SkyFlatTest_1')
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter('always')
+        _run(raw_dir, work_dir / 'out')
+    assert not [c for c in caught if issubclass(c.category, LBCgoWarning)
+                and 'partial' in str(c.message)]
