@@ -66,17 +66,66 @@ def _pixel_scale(header):
     return float(np.mean(proj_plane_pixel_scales(w)) * 3600)
 
 
-def exposure_seeing(filter_directory, pixel_scale):
+def _catalog_pixel_scale(catalog):
+    """Native pixel scale [arcsec] of the image a SExtractor catalog measured.
+
+    Read from the image header SExtractor copies into ``LDAC_IMHEAD`` (cards
+    come back with trailing blanks stripped, so they are re-padded to 80
+    characters); failing that, from the chip image next to the catalog
+    (``<name>.fits``). Returns None when neither gives a celestial WCS.
+    """
+    catalog = Path(catalog)
+
+    def _scale(header):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                if WCS(header).has_celestial:
+                    return _pixel_scale(header)
+        except Exception:
+            pass
+        return None
+
+    try:
+        cards = fits.getdata(catalog, 'LDAC_IMHEAD').field(0)[0]
+        scale = _scale(fits.Header.fromstring(
+            ''.join(str(c).ljust(80) for c in np.ravel(cards))))
+        if scale is not None:
+            return scale
+    except Exception:
+        pass
+    # Only now open the chip image (its headers carry harmless but noisy
+    # VerifyWarnings, e.g. BLANK on float data)
+    chip = catalog.with_suffix('.fits')
+    if not chip.exists():
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            with fits.open(chip) as hdul:
+                for hdu in hdul:
+                    scale = _scale(hdu.header)
+                    if scale is not None:
+                        return scale
+    except Exception:
+        pass
+    return None
+
+
+def exposure_seeing(filter_directory, pixel_scale=None):
     """Seeing per exposure from the per-chip SExtractor catalogs.
 
     Per chip: median ``FWHM_IMAGE`` of bright (``MAGERR_AUTO`` < 0.02),
     unflagged sources on the stellar locus (``FLUX_RADIUS`` within 10% of
-    its median). Per exposure: median over chips. ``pixel_scale`` [arcsec]
-    converts to arcsec (the chip catalogs are in native pixels).
+    its median), converted to arcsec with that chip's native pixel scale
+    (`_catalog_pixel_scale`). ``pixel_scale`` [arcsec] is only a fallback
+    for catalogs whose image WCS cannot be read (with an `LBCgoWarning`);
+    without it such catalogs are skipped. Per exposure: median over chips.
 
     Returns a Table (exposure, fwhm, nchip, nstar), empty if no catalogs.
     """
     rows = {}
+    fallback = []
     for cat in sorted(Path(filter_directory).glob('*_[1-4].cat')):
         try:
             t = Table.read(cat, hdu='LDAC_OBJECTS')
@@ -89,9 +138,20 @@ def exposure_seeing(filter_directory, pixel_scale):
         t = t[np.abs(t['FLUX_RADIUS'] / np.median(t['FLUX_RADIUS']) - 1) < 0.1]
         if len(t) == 0:
             continue
+        scale = _catalog_pixel_scale(cat)
+        if scale is None:
+            if pixel_scale is None:
+                continue
+            scale = pixel_scale
+            fallback.append(cat.name)
         exposure = cat.name.rsplit('_', 1)[0]
         rows.setdefault(exposure, []).append(
-            (np.median(t['FWHM_IMAGE']) * pixel_scale, len(t)))
+            (np.median(t['FWHM_IMAGE']) * scale, len(t)))
+    if fallback:
+        warnings.warn(f'quick look: no image WCS for {len(fallback)} '
+                      f'catalog(s) in {filter_directory} (e.g. '
+                      f'{fallback[0]}); seeing uses {pixel_scale:.3f}"/pix',
+                      LBCgoWarning)
     out = Table(names=['exposure', 'fwhm', 'nchip', 'nstar'],
                 dtype=['U64', float, int, int])
     for exposure in sorted(rows):

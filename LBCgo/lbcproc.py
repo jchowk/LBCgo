@@ -1581,6 +1581,10 @@ def lbcgo(raw_directory='./raw/',
                         filenames=(ic0.files_filtered(imagetyp='object')).tolist())
         filter_names = icX.values('filter',unique=True)
 
+    # Target directories registered in this run (realpath -> path), for
+    # the quick look after the filter loop
+    quicklook_targets = {}
+
     # Loop through each of the filters
     for filter in filter_names:
         # Find the images with the filter of interest.
@@ -1660,15 +1664,21 @@ def lbcgo(raw_directory='./raw/',
                         scamp_iterations=scamp_iterations,
                         verbose=verbose)
 
-            # Quick-look QA per target; never let it stop a reduction
-            if quicklook:
-                for tdir in tgt_dirs:
-                    try:
-                        make_quicklook(tdir, verbose=verbose)
-                    except Exception as err:
-                        warnings.warn(f'quick look failed for {tdir}: '
-                                      f'{type(err).__name__}: {err}',
-                                      LBCgoWarning)
+            # Targets for the quick look, made once after all filters
+            for tdir in tgt_dirs:
+                key = os.path.realpath(tdir)
+                quicklook_targets.setdefault(key, tdir)
+
+    # Quick-look QA, once per target over all its mosaics (each call reads
+    # every mosaic of the target); never let it stop a reduction
+    if quicklook:
+        for tdir in quicklook_targets.values():
+            try:
+                make_quicklook(tdir, verbose=verbose)
+            except Exception as err:
+                warnings.warn(f'quick look failed for {tdir}: '
+                              f'{type(err).__name__}: {err}',
+                              LBCgoWarning)
 
     # Let's do some clean-up.
     if clean:

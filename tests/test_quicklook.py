@@ -32,8 +32,31 @@ def _mosaic(path, data, weight=None, **cards):
                      weight.astype(np.float32), overwrite=True)
 
 
-def _ldac(path, fwhm_pix, n=20, seed=0):
-    """Minimal SExtractor LDAC catalog: n stars of one FWHM + junk rows."""
+def _tan_header(scale_arcsec, shape=(64, 64)):
+    """TAN header with a given pixel scale [arcsec]."""
+    d = scale_arcsec / 3600
+    h = fits.Header()
+    h.update(NAXIS=2, NAXIS1=shape[1], NAXIS2=shape[0],
+             CTYPE1='RA---TAN', CTYPE2='DEC--TAN', CRVAL1=150.0, CRVAL2=30.0,
+             CRPIX1=shape[1] / 2, CRPIX2=shape[0] / 2,
+             CD1_1=-d, CD1_2=0.0, CD2_1=0.0, CD2_2=d)
+    return h
+
+
+def _imhead_hdu(header):
+    """LDAC_IMHEAD as SExtractor writes it: one row of 80-char cards."""
+    cards = [str(c) for c in header.cards] + ['END'.ljust(80)]
+    col = fits.Column(name='Field Header Card', format=f'{80 * len(cards)}A',
+                      dim=f'(80, {len(cards)})', array=np.array([cards]))
+    return fits.BinTableHDU.from_columns([col], name='LDAC_IMHEAD')
+
+
+def _ldac(path, fwhm_pix, n=20, seed=0, native_scale=None):
+    """Minimal SExtractor LDAC catalog: n stars of one FWHM + junk rows.
+
+    With ``native_scale`` [arcsec], LDAC_IMHEAD carries a TAN WCS of that
+    scale (as SExtractor copies the chip header); otherwise it is empty.
+    """
     rng = np.random.default_rng(seed)
     stars = Table({'FLAGS': np.zeros(n, int),
                    'MAGERR_AUTO': np.full(n, 0.01),
@@ -45,8 +68,9 @@ def _ldac(path, fwhm_pix, n=20, seed=0):
                   'FLUX_RADIUS': [0.5 * fwhm_pix, 0.5 * fwhm_pix,
                                   1.5 * fwhm_pix]})
     t = Table(np.concatenate([stars.as_array(), junk.as_array()]))
-    hdul = fits.HDUList([fits.PrimaryHDU(),
-                         fits.BinTableHDU(name='LDAC_IMHEAD'),
+    imhead = (_imhead_hdu(_tan_header(native_scale)) if native_scale
+              else fits.BinTableHDU(name='LDAC_IMHEAD'))
+    hdul = fits.HDUList([fits.PrimaryHDU(), imhead,
                          fits.BinTableHDU(t, name='LDAC_OBJECTS')])
     hdul.writeto(path, overwrite=True)
 
@@ -98,17 +122,45 @@ def test_sky_cells_too_small_raises():
 
 # ----------------------------------------------------- catalogs and QA file
 
-def test_exposure_seeing(tmp_path):
+def test_exposure_seeing_uses_native_scale(tmp_path):
+    """Seeing comes from each catalog's chip WCS, not the fallback scale."""
     for exp, fwhm in [('lbcb.20230101.000001', 4.0),
                       ('lbcb.20230101.000002', 6.0)]:
         for chip in (1, 2):
-            _ldac(tmp_path / f'{exp}_{chip}.cat', fwhm, seed=chip)
-    t = ql.exposure_seeing(tmp_path, 0.25)
+            _ldac(tmp_path / f'{exp}_{chip}.cat', fwhm, seed=chip,
+                  native_scale=0.25)
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', LBCgoWarning)
+        t = ql.exposure_seeing(tmp_path, pixel_scale=0.5)
     assert list(t['exposure']) == ['lbcb.20230101.000001',
                                    'lbcb.20230101.000002']
     np.testing.assert_allclose(t['fwhm'], [1.0, 1.5], rtol=0.01)
     assert list(t['nchip']) == [2, 2]
     assert list(t['nstar']) == [40, 40]
+
+
+def test_catalog_pixel_scale_from_chip_image(tmp_path):
+    """Without a usable LDAC_IMHEAD, the chip image next to it is used."""
+    _ldac(tmp_path / 'lbcb.20230101.000001_1.cat', 4.0)
+    fits.HDUList([fits.PrimaryHDU(),
+                  fits.ImageHDU(np.zeros((64, 64), np.float32),
+                                header=_tan_header(0.2))]).writeto(
+        tmp_path / 'lbcb.20230101.000001_1.fits')
+    assert ql._catalog_pixel_scale(
+        tmp_path / 'lbcb.20230101.000001_1.cat') == pytest.approx(0.2)
+    t = ql.exposure_seeing(tmp_path)
+    np.testing.assert_allclose(t['fwhm'], [0.8], rtol=0.01)
+
+
+def test_exposure_seeing_fallback_scale(tmp_path):
+    """No WCS anywhere: fallback scale with a warning, or skip without one."""
+    _ldac(tmp_path / 'lbcb.20230101.000001_1.cat', 4.0)
+    assert ql._catalog_pixel_scale(
+        tmp_path / 'lbcb.20230101.000001_1.cat') is None
+    with pytest.warns(LBCgoWarning, match='no image WCS'):
+        t = ql.exposure_seeing(tmp_path, pixel_scale=0.25)
+    np.testing.assert_allclose(t['fwhm'], [1.0], rtol=0.01)
+    assert len(ql.exposure_seeing(tmp_path)) == 0
 
 
 def test_exposure_seeing_no_catalogs(tmp_path):
@@ -144,7 +196,7 @@ def target(tmp_path):
         _mosaic(d / f'TGT.{band[0]}.mos.fits', _sky(seed=k),
                 np.ones((1024, 1024)), NCOMBINE=2, SWBACKSZ=512)
         for exp in ('lbcb.20230101.000001', 'lbcb.20230101.000002'):
-            _ldac(d / f'{exp}_1.cat', 4.0)
+            _ldac(d / f'{exp}_1.cat', 4.0, native_scale=0.2)
         Table({'chip': [1, 1], 'bad': [False, False],
                'match_rms': [0.04, 0.06]}).write(d / 'astrometry_qa.ecsv')
     (tdir / 'r-SLOAN').mkdir()
@@ -163,7 +215,8 @@ def test_make_quicklook_writes_table_and_figure(target):
     assert list(t['ncombine']) == [2, 2]
     assert list(t['back_size']) == [512, 512]
     np.testing.assert_allclose(t['pixel_scale'], 0.25, rtol=1e-6)
-    np.testing.assert_allclose(t['fwhm_median'], 1.0, rtol=0.01)
+    # 4-pix FWHM on 0.2"/pix chips; the mosaic's 0.25"/pix must not enter
+    np.testing.assert_allclose(t['fwhm_median'], 0.8, rtol=0.01)
     assert list(t['n_chips_bad']) == [0, 0]
     np.testing.assert_allclose(t['astrom_rms_max'], 0.06)
     np.testing.assert_allclose(t['sky_sigma'], 1.0, rtol=0.02)
@@ -197,14 +250,16 @@ def test_make_quicklook_no_mosaics(tmp_path):
 # ------------------------------------------------------- hook in lbcgo()
 
 def _raw_target(raw_dir):
-    write_lbc_file(raw_dir, 'lbcb.20230101.000001.fits', imagetyp='object',
-                   filter_name='g-SLOAN', object_name='NGC891',
-                   lbcobnam='NGC891')
-    for i in range(3):
-        write_lbc_file(raw_dir, f'lbcb.20230101.00020{i}.fits',
-                       imagetyp='flat', filter_name='g-SLOAN',
-                       object_name='SkyFlat', lbcobnam='SkyFlat',
-                       pixel_value=20000.0 * (1 + 0.1 * i))
+    """One LBCB target observed in two filters, with flats for each."""
+    for k, band in enumerate(['g-SLOAN', 'SDT_Uspec']):
+        write_lbc_file(raw_dir, f'lbcb.20230101.00000{k}.fits',
+                       imagetyp='object', filter_name=band,
+                       object_name='NGC891', lbcobnam='NGC891')
+        for i in range(3):
+            write_lbc_file(raw_dir, f'lbcb.20230101.0002{k}{i}.fits',
+                           imagetyp='flat', filter_name=band,
+                           object_name='SkyFlat', lbcobnam='SkyFlat',
+                           pixel_value=20000.0 * (1 + 0.1 * i))
 
 
 @pytest.fixture
@@ -225,7 +280,8 @@ def lbcgo_stubbed(raw_dir, work_dir, monkeypatch):
     return run, calls
 
 
-def test_lbcgo_runs_quicklook_per_target(lbcgo_stubbed, work_dir):
+def test_lbcgo_runs_quicklook_once_per_target(lbcgo_stubbed, work_dir):
+    """Two filters of one target: one quick look, after both registered."""
     run, calls = lbcgo_stubbed
     run()
     assert len(calls) == 1
