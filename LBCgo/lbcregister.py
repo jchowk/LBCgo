@@ -1050,14 +1050,50 @@ def go_scamp_joint(chip_files,
                 type(err).__name__, err), LBCgoWarning)
     nbad = int(np.sum(qa['bad']))
     if nbad:
-        print("WARNING: {0} chip astrometric solution(s) flagged; see "
-              "{1}".format(nbad, qa_file))
+        print("WARNING: {0} chip astrometric solution(s) flagged; see {1}. "
+              "go_swarp leaves them out unless keep_bad_chips=True."
+              .format(nbad, qa_file))
     if qa_file is not None:
         qa.write(os.path.join(workdir, qa_file), overwrite=True)
     return qa
 
 
 SWARP_COMBINE_TYPES = ('CLIPPED', 'MEDIAN', 'WEIGHTED', 'AVERAGE')
+
+
+def astrometry_flags(inputfiles, qa_file='astrometry_qa.ecsv'):
+    """Inputs whose astrometric solution is flagged bad: {file: reason}.
+
+    Reads `qa_file` (``astrometry_qa.ecsv`` as written by `go_scamp_joint`;
+    a relative name is looked up in each input's directory) and matches its
+    rows to the chip files (``<exposure>_<chip>.fits``) by exposure and
+    chip. `qa_file` None: nothing is flagged. Inputs without a QA file or
+    row (or a QA table without ``exposure``/``chip``/``bad``) are not
+    flagged. Keys are the paths as given.
+    """
+    flags, tables = {}, {}
+    if qa_file is None:
+        return flags
+    for fl in inputfiles:
+        d = os.path.dirname(os.path.abspath(fl))
+        if d not in tables:
+            qa_path = os.path.join(d, qa_file)
+            bad = {}
+            qa = Table.read(qa_path) if os.path.exists(qa_path) else None
+            if qa is not None and {'exposure', 'chip', 'bad'} <= \
+                    set(qa.colnames):
+                for r in qa:
+                    if r['bad']:
+                        reason = r['reason'] if 'reason' in qa.colnames else ''
+                        reason = ('' if np.ma.is_masked(reason)
+                                  else str(reason))
+                        bad[(str(r['exposure']), int(r['chip']))] = \
+                            reason or 'flagged'
+            tables[d] = bad
+        m = CHIP_FILE_RE.match(os.path.basename(fl))
+        if m and (m.group('base'), int(m.group('chip'))) in tables[d]:
+            flags[fl] = tables[d][(m.group('base'), int(m.group('chip')))]
+    return flags
 
 
 def mosaic_name(inputfiles):
@@ -1094,7 +1130,9 @@ def go_swarp(inputfiles,
              subtract_back = True,
              back_size = 512,
              verbose = True,
-             output_directory = None):
+             output_directory = None,
+             keep_bad_chips = False,
+             qa_file = 'astrometry_qa.ecsv'):
     """Resample and co-add chip images using SWarp.
 
     Reads SCAMP-produced ``.head`` WCS solutions, reprojects all input chip
@@ -1104,6 +1142,13 @@ def go_swarp(inputfiles,
 
     All input files must share the same filter; a ``ValueError`` is raised
     otherwise.
+
+    Chips whose astrometric solution is flagged bad in `qa_file`
+    (``astrometry_qa.ecsv`` next to the inputs; `go_scamp_joint`) are left
+    out, with one
+    `LBCgoWarning` naming them and the reasons; the mosaic header
+    (``ASTRNEXC`` and ``HISTORY``) and ``.mos.inputs.ecsv`` (meta
+    ``excluded``) record them. If every input is flagged, no mosaic is made.
 
     Parameters
     ----------
@@ -1154,6 +1199,13 @@ def go_swarp(inputfiles,
         Default: 512
     verbose : bool, optional
         Print the SWarp command and progress. Default: True
+    keep_bad_chips : bool, optional
+        Combine chips with flagged astrometry anyway. Default: False
+    qa_file : str or None, optional
+        Astrometric QA table (`go_scamp_joint`'s ``qa_file``): a name in
+        the inputs' directory, or a path. It decides the exclusions and
+        gives the header's astrometry summary. None: no QA is used.
+        Default: 'astrometry_qa.ecsv'
 
     Raises
     ------
@@ -1206,19 +1258,14 @@ def go_swarp(inputfiles,
     ic_swarp = HeaderCollection('./', keywords=keywds,
                                 filenames=inputfiles)
 
-    # Check all are the same filter:
+    # Check all are the same filter (all inputs, before any are left out):
     fltrs = ic_swarp.values('filter',unique=True)
     if np.size(fltrs) != 1:
         filters_str = ', '.join(str(f) for f in fltrs)
         raise ValueError(f"All input files must have the same filter for SWARP combination. "
                         f"Found {np.size(fltrs)} different filters: {filters_str}")
 
-    # Calculate mean airmass (weighted by exposure time)
-    exp_airmass = np.array(ic_swarp.values('airmass'))
-    exp_time = np.array(ic_swarp.values('exptime'))
-    airmass = np.average(exp_airmass,weights=exp_time)
-
-    # For now grab the information from the first header:
+    # Default name from all inputs, so leaving chips out does not rename it
     if output_filename is None:
         # <object>.<camera>.<filter>.mos.fits, next to the inputs unless an
         # output directory is given (never the current directory)
@@ -1226,6 +1273,38 @@ def go_swarp(inputfiles,
             output_directory = os.path.dirname(os.path.abspath(inputfiles[0]))
         output_filename = os.path.join(output_directory,
                                        mosaic_name(inputfiles))
+
+    # Leave out chips whose astrometric solution failed the QA (A9)
+    excluded = {} if keep_bad_chips else astrometry_flags(inputfiles,
+                                                          qa_file)
+    if excluded:
+        listed = ', '.join('{0} ({1})'.format(os.path.basename(f), r)
+                           for f, r in sorted(excluded.items()))
+        inputfiles = [f for f in inputfiles if f not in excluded]
+        if not inputfiles:
+            warnings.warn(
+                'No mosaic {0}: all {1} input chips have flagged astrometry '
+                '({4}): {2}. keep_bad_chips=True combines '
+                'them anyway.{3}'.format(
+                    os.path.basename(output_filename), len(excluded), listed,
+                    ' The mosaic of an earlier run is left in place.'
+                    if os.path.exists(output_filename) else '',
+                    os.path.basename(qa_file)),
+                LBCgoWarning)
+            return None
+        warnings.warn(
+            '{0} chip(s) with flagged astrometry left out of {1}: {2}. See '
+            '{3}; keep_bad_chips=True keeps them.'.format(
+                len(excluded), os.path.basename(output_filename), listed,
+                os.path.basename(qa_file)),
+            LBCgoWarning)
+        ic_swarp = HeaderCollection('./', keywords=keywds,
+                                    filenames=inputfiles)
+
+    # Calculate mean airmass (weighted by exposure time)
+    exp_airmass = np.array(ic_swarp.values('airmass'))
+    exp_time = np.array(ic_swarp.values('exptime'))
+    airmass = np.average(exp_airmass,weights=exp_time)
 
     # Rename the weight image
     # <name>.fits -> <name>.weight.fits for any name (the old
@@ -1351,7 +1430,8 @@ def go_swarp(inputfiles,
                          configfile=configfile,
                          xml_file=xml_final if os.path.exists(xml_final)
                          else None,
-                         verbose=verbose)
+                         verbose=verbose, excluded=excluded,
+                         qa_file=qa_file)
 
 
 def _lbcgo_commit():
@@ -1396,7 +1476,8 @@ def _head_value(head_file, key):
 
 def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
                      have_fscale=True, settings=None, configfile=None,
-                     xml_file=None, verbose=True):
+                     xml_file=None, verbose=True, excluded=None,
+                     qa_file='astrometry_qa.ecsv'):
     """Make the SWarp mosaic header describe the data, and record inputs.
 
     SWarp copies ``EXPTIME``/``GAIN``/``SATURATE``/``RDNOISE`` from the
@@ -1417,7 +1498,11 @@ def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
       SCAMP astrometric QA summary and reference catalog (from
       ``astrometry_qa.ecsv`` next to the inputs, if present).
 
-    Writes ``<mosaic>.inputs.ecsv``: one row per input chip.
+    - ``ASTRNEXC`` and one ``HISTORY`` line per chip left out for flagged
+      astrometry (`excluded`, {file: reason}).
+
+    Writes ``<mosaic>.inputs.ecsv``: one row per input chip; meta
+    ``excluded`` lists the chips left out ({file: reason}).
     """
     from astropy.time import Time as _Time
     settings = settings or {}
@@ -1452,6 +1537,8 @@ def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
             saturate=float(hdr.get('SATURATE', np.nan))))
     tab = Table(rows=rows)
     tab.meta['mosaic'] = os.path.basename(output_filename)
+    excluded = {os.path.basename(f): r for f, r in (excluded or {}).items()}
+    tab.meta['excluded'] = excluded
     tab.write(os.path.splitext(output_filename)[0] + '.inputs.ecsv',
               overwrite=True)
 
@@ -1525,10 +1612,12 @@ def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
                 m = re.search(r'name="Version"[^>]*value="([^"]+)"', fh.read())
             if m:
                 h['SWVERS'] = (m.group(1), 'SWarp version')
-        qa_file = os.path.join(os.path.dirname(os.path.abspath(inputfiles[0])),
-                               'astrometry_qa.ecsv')
-        if os.path.exists(qa_file):
-            qa = Table.read(qa_file)
+        h['ASTRNEXC'] = (len(excluded),
+                         'Chips left out for flagged astrometry')
+        qa_path = (None if qa_file is None else os.path.join(
+            os.path.dirname(os.path.abspath(inputfiles[0])), qa_file))
+        if qa_path is not None and os.path.exists(qa_path):
+            qa = Table.read(qa_path)
             h['ASTRRMS1'] = (float(np.nanmedian(qa['ref_rms_x'])),
                              '[arcsec] median SCAMP rms vs ref., axis 1')
             h['ASTRRMS2'] = (float(np.nanmedian(qa['ref_rms_y'])),
@@ -1549,6 +1638,8 @@ def _finalize_mosaic(output_filename, inputfiles, head_files, weight_files,
                      'SExtractor version (catalogs)')]:
                 if qa.meta.get(meta) is not None:
                     h[key] = (qa.meta[meta], comment)
+        for f, r in sorted(excluded.items()):
+            h.add_history('LBCgo: left out {0}: astrometry {1}'.format(f, r))
         h.add_history('LBCgo: header units/provenance set by _finalize_mosaic; '
                       'inputs in {0}'.format(os.path.basename(
                           os.path.splitext(output_filename)[0] + '.inputs.ecsv')))
@@ -1578,7 +1669,8 @@ def go_register(filter_directories,
                 scamp_joint = True,
                 scamp_args = None,
                 swarp_args = None,
-                verbose=True):
+                verbose=True,
+                keep_bad_chips=False):
     """Perform astrometric registration and image combination for LBC chip-extracted data.
     
     This function coordinates the complete astrometric processing pipeline for LBC data
@@ -1634,6 +1726,10 @@ def go_register(filter_directories,
         ``dict(combine_type='MEDIAN', subtract_back=False)``). Default: None
     verbose : bool, optional
         Print detailed processing information and command outputs. Default: True
+    keep_bad_chips : bool, optional
+        Passed to `go_swarp`: combine chips whose astrometry is flagged in
+        ``astrometry_qa.ecsv`` instead of leaving them out (with a
+        warning). Default: False
         
     Returns
     -------
@@ -1721,6 +1817,14 @@ def go_register(filter_directories,
                            verbose=verbose,
                            **joint_args)
         elif do_scamp:
+            # The joint QA of an earlier run describes solutions about to
+            # be replaced: remove it, so later SWarp runs don't use it
+            stale_qa = os.path.join(fltdr, 'astrometry_qa.ecsv')
+            if os.path.exists(stale_qa):
+                os.remove(stale_qa)
+                if verbose:
+                    print('Removed {0} (from a joint SCAMP run; no QA for '
+                          'the legacy solutions)'.format(stale_qa))
             for filename in input_filenames:
                 go_scamp(filename,
                          astrometric_catalog=astrometric_catalog,
@@ -1732,7 +1836,15 @@ def go_register(filter_directories,
         if do_swarp:
             # Products in the target directory (<object>/), working files
             # in the filter directory
-            swarp_kw = dict(output_directory=target_directory)
+            # The QA of the joint solution made here (its qa_file, if
+            # scamp_args renamed it); none for the legacy solutions
+            if do_scamp and not scamp_joint:
+                qa_used = None
+            else:
+                qa_used = (scamp_args or {}).get('qa_file',
+                                                 'astrometry_qa.ecsv')
+            swarp_kw = dict(output_directory=target_directory,
+                            keep_bad_chips=keep_bad_chips, qa_file=qa_used)
             swarp_kw.update(swarp_args or {})
             go_swarp(input_filenames,
                      verbose=verbose,

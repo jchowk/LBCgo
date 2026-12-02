@@ -1,10 +1,8 @@
 Items marked (A*), (D*) are planned in `docs/planning/astromatic_path_plan.md`.
 
-- [ ] Work out how to handle only saturated flats. (Right now this just kills the process, even if there are remaining filters w/o saturated flats.) (A3)
+- [x] Work out how to handle only saturated flats (A3). A filter with no usable flat (none, or all saturated) is skipped with a warning naming its science frames; the other filters are still reduced.
 
 - [ ] Flats keyed by camera and observing run (A8). Select and name master flats by (camera, filter): `flat.<lbcb|lbcr>.<filter>.fits`; today r-SLOAN, V-BESSEL, … flats of both cameras are stacked together, or a second camera reuses the first's `flat.<filter>.fits` silently. Give each science frame the flats of its run (within ±30 days); if a run has none in that filter, use the nearest with a warning. Record the flats' date range in the master header. Target directories need the camera too (SCAMP would solve two cameras in one `<object>/<filter>/` as one instrument).
-
-- [ ] Leave chips flagged by the astrometric QA out of the SWarp input, with a warning and a header record; option to keep them (A9).
 
 - [ ] Too much output: per-file progress messages bury the warnings that matter. Move progress messages to `logging` (quiet by default), collect all `LBCgoWarning`s of a run into a summary printed at the end, and write that summary to a run log in `image_directory`.
 
@@ -14,6 +12,7 @@ Items marked (A*), (D*) are planned in `docs/planning/astromatic_path_plan.md`.
 
 - [ ] Per-chip photometric flatness and flux calibration (Stage D): diagnostics (fixed aperture vs MAG_AUTO; smooth focal-plane term vs per-chip constants), a per-chip zero-point record, an illumination correction ("star flat"), a per-field per-chip Gaia correction, and Gaia XP synthetic photometry. Stars measure 1–5% differently from chip to chip after the mosaic-wide flat (J1619, J1435).
 
+- [x] Chips flagged by the astrometric QA are left out of the mosaic, with one warning and a record in the header and `.mos.inputs.ecsv`; `keep_bad_chips=True` keeps them (A9). Still to tune the QA thresholds on more fields.
 - [x] Partial readouts not labelled `SkyFlatTest` are skipped (`lbcproc.partial_readouts`) (A6).
 - [x] Tool launch failures and non-zero exits raise instead of being printed and swallowed (A15).
 - [x] Mosaics go to `<image_directory>/<object>/` as `<object>.<camera>.<filter>.mos.fits`; working files stay in `<object>/<filter>/` (A16).
@@ -26,7 +25,7 @@ Items marked (A*), (D*) are planned in `docs/planning/astromatic_path_plan.md`.
 - [ ] `lbcgo(bias_proc=True)` makes `zero.fits` but never subtracts it: the `go_bias` call in the filter loop is a `print('')` placeholder. Recorded as a strict xfail, `tests/test_lbcgo.py::test_lbcgo_bias_proc_subtracts_bias`; remove the mark when fixed.
 
 - [ ] FIXPIX
-- [ ] Auto-identify bad astrometric fits. (Per-chip QA against Gaia done in PR #30; acting on it is A9 above.)
+- [x] Auto-identify bad astrometric fits. (Per-chip QA against Gaia in PR #30; flagged chips left out of the mosaic, A9.)
 
 - [ ] (A2) DOCUMENTATION: co-pointing files (with one chip) will cause issues. Code assumes all files have same number of chips when processing. (ERROR: IndexError: list index out of range).
 

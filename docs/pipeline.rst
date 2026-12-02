@@ -41,6 +41,12 @@ are rejected as saturated before combination. The combined flat is normalised
 and applied to science frames. Output flat-fielded files carry the ``_flat.fits``
 suffix.
 
+A filter with no usable flat (no sky flats, or all of them rejected as
+saturated, on the reference chip or on any one chip) is skipped: one warning
+gives the reason and another names the science frames left unreduced; the
+other filters are still processed. An older master flat of that filter
+without ``FLATNORM = 'MOSAIC'`` is not used in its place.
+
 Stage 4: Target directory organisation
 ---------------------------------------
 
@@ -128,6 +134,17 @@ galaxies with exponential scale lengths up to ~5". For very extended targets use
 ``go_register(swarp_args=dict(back_size=1024))``. Inputs are co-added in sorted
 order, so the same inputs always give the same mosaic.
 
+Chips whose astrometric solution fails the QA (``bad`` in
+``astrometry_qa.ecsv``, written by the joint SCAMP step) are left out of the
+mosaic, with one warning naming each chip and the reason. The mosaic header
+records the number (``ASTRNEXC``) and the chips (``HISTORY``), as does
+``.mos.inputs.ecsv`` (meta ``excluded``). If every chip is flagged, no mosaic
+is made. ``keep_bad_chips=True`` (in :func:`~LBCgo.lbcproc.lbcgo`,
+:func:`~LBCgo.lbcregister.go_register` or
+:func:`~LBCgo.lbcregister.go_swarp`) combines them anyway. After a per-chip
+SCAMP run (``scamp_joint=False``) there is no QA: the QA file of an earlier
+joint run is removed and no chips are left out.
+
 Known limitations
 -----------------
 
@@ -136,18 +153,16 @@ Known limitations
   run the pipeline separately with ``lbcr=False`` and ``lbcb=False`` to prevent
   inappropriate co-addition.
 
-- **Unmatched flat fields**: If a flat field is present for a filter but no science
-  frame was taken in that filter (or vice versa), the behaviour can be unexpected.
-  Inspect your calibration file inventory before running.
+- **Unmatched flat fields**: Science frames in a filter without sky flats are
+  skipped with a warning; a user-supplied master flat is not yet supported.
+  Flats in a filter without science frames are ignored.
 
-- **Partial-readout test images**: Flat or bias frames taken as partial-readout
-  test exposures will cause the pipeline to fail without a helpful error message.
-  Remove these from ``raw/`` before running.
+- **Partial-readout test images**: Windowed frames not labelled
+  ``SkyFlatTest`` are skipped with a warning.
 
-- **Astrometric fit quality**: No automated quality assessment of the astrometric
-  solution is currently implemented. Inspect the SCAMP ``.xml`` diagnostic files
-  or the ``astro*.pdf`` plots to identify chips with poor solutions before running
-  SWarp.
+- **Astrometric fit quality**: Chips flagged in ``astrometry_qa.ecsv`` are left
+  out of the mosaic (see above); the QA thresholds are still being tuned, so
+  check the warning and the SCAMP check plots.
 
 - **Extended objects**: Background estimation and astrometric fitting can be
   unreliable for fields dominated by large extended sources (e.g., nearby galaxies).

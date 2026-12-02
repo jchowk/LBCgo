@@ -331,6 +331,17 @@ def test_lbcgo_quicklook_off(lbcgo_stubbed, kw):
     assert calls == []
 
 
+def test_lbcgo_passes_keep_bad_chips(lbcgo_stubbed, monkeypatch):
+    from LBCgo import lbcproc
+    run, _ = lbcgo_stubbed
+    seen = []
+    monkeypatch.setattr(lbcproc, 'go_register',
+                        lambda *a, **k: seen.append(k['keep_bad_chips']))
+    run()
+    run(keep_bad_chips=True)
+    assert seen and seen[0] is False and seen[-1] is True
+
+
 def test_lbcgo_quicklook_failure_only_warns(lbcgo_stubbed, monkeypatch):
     from LBCgo import lbcproc
     run, _ = lbcgo_stubbed

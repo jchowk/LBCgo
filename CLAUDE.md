@@ -82,10 +82,10 @@ Not part of the installed package. One subdirectory per calibration product *ver
 ## Known Limitations (from README/ToDo)
 
 - V-BESSEL filter is shared between LBCB and LBCR; handling requires separate pipeline runs per camera
-- Unmatched flat fields (object has flat, calibration data doesn't, or vice versa) need careful handling
-- Test images with partial readouts cause failures
-- FIXPIX implementation and saturated flat handling are pending
-- Astrometric fit quality validation is not yet implemented
+- Unmatched flat fields: science frames in a filter without (usable) flats are skipped with a warning; a user-supplied master flat is not supported yet
+- Partial (windowed) readouts not labelled SkyFlatTest are skipped with a warning (`lbcproc.partial_readouts`)
+- FIXPIX implementation is pending
+- Astrometric QA (`astrometry_qa.ecsv`) leaves flagged chips out of mosaics (`keep_bad_chips=True` keeps them); its thresholds are still to be tuned on more fields
 - Background subtraction and astrometric fits with extended objects (e.g., large galaxies).
 
 ## External Subprocess Calls
