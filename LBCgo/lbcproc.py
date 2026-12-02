@@ -589,9 +589,12 @@ def make_flatfield(image_collection,
 
     Returns
     -------
-    None
-        Writes ``flat.<filter_name>.fits`` to ``image_directory``.
-        Returns None if no usable flat frames are found.
+    str or None
+        Path of the master flat, ``flat.<filter_name>.fits`` in
+        ``image_directory``. None, with an `LBCgoWarning` giving the reason,
+        if there is no usable flat: no sky flats in this filter, all
+        rejected (saturated or filter mismatch) on the reference chip, or
+        all rejected on some other chip (the flat would lack that chip).
     """
 
 
@@ -633,6 +636,9 @@ def make_flatfield(image_collection,
     # One scale factor (1/reference level) per accepted frame, shared by all
     # of that frame's chips.
     flat_scale = [[] for i in range(num_lbc_chips)]
+
+    # Frames rejected on the reference chip (saturated or filter mismatch)
+    n_rejected = 0
 
     # Loop through the files
     for filename in flt_files:
@@ -680,6 +686,7 @@ def make_flatfield(image_collection,
         # Without its reference chip a frame can't be put on the common
         # scale, so it is dropped from every chip.
         if ref_chip not in accepted:
+            n_rejected += 1
             if verbose:
                 print('Skipping {0}: reference chip {1} rejected '
                       '(saturated or filter mismatch).'.format(
@@ -706,9 +713,25 @@ def make_flatfield(image_collection,
                 #     mask_list[chip-1].append(ccd)
                 #     num_mask_images[chip-1] += 1
 
-    # Check that there are some flats!
+    # Check that there are some flats, for every chip
+    if len(flt_files) == 0:
+        warnings.warn('No master flat for {0}: no sky flats (IMAGETYP=flat, '
+                      'OBJECT=SkyFlat) in this filter.'.format(filter_name),
+                      LBCgoWarning)
+        return None
     if num_flat_images.sum() == 0:
-        print('Warning: no flat images.')
+        warnings.warn('No master flat for {0}: all {1} sky flat(s) rejected '
+                      'on reference chip {2} (mean > 55000 ADU, i.e. '
+                      'saturated, or filter mismatch).'.format(
+                          filter_name, n_rejected, ref_chip), LBCgoWarning)
+        return None
+    missing = [chip for chip in lbc_chips if num_flat_images[chip-1] == 0]
+    if missing:
+        warnings.warn('No master flat for {0}: every sky flat rejected on '
+                      'chip(s) {1} (mean > 55000 ADU, i.e. saturated, or '
+                      'filter mismatch).'.format(
+                          filter_name, ', '.join(map(str, missing))),
+                      LBCgoWarning)
         return None
 
     # After looping files, chips:
@@ -795,8 +818,8 @@ def make_flatfield(image_collection,
                                        'Reference chip for normalization')
 
     # Write the master flat
-    output_hdu.writeto(os.path.join(image_directory, flat_output_name),
-                       overwrite=True)
+    flat_path = os.path.join(image_directory, flat_output_name)
+    output_hdu.writeto(flat_path, overwrite=True)
 
     # Write the mask
     # mask_hdu.writeto(image_directory+mask_output_name, overwrite=True)
@@ -807,6 +830,7 @@ def make_flatfield(image_collection,
             filter_name, flat_output_name))
         # print("Created {0} mask base {1}.\n".format(
         #     filter_name, mask_output_name))
+    return flat_path
 
 
 def go_flatfield(image_collection,
@@ -1678,10 +1702,21 @@ def lbcgo(raw_directory='./raw/',
         else:
             remake = not os.path.lexists(flatpath)
         if remake:
-            make_flatfield(ic1,verbose=verbose,
-                           lbc_chips=lbc_chips,
-                           raw_directory=raw_directory,
-                           image_directory=image_directory)
+            made = make_flatfield(ic1,verbose=verbose,
+                                  lbc_chips=lbc_chips,
+                                  raw_directory=raw_directory,
+                                  image_directory=image_directory)
+            if made is None:
+                # No usable flat (make_flatfield said why): skip this
+                # filter rather than stop the run, and never fall back on
+                # an older master of the wrong normalization (A3)
+                science = ic1.files_filtered(imagetyp='object').tolist()
+                warnings.warn('Skipping filter {0}: no master flat, so its '
+                              '{1} science frame(s) are not reduced: '
+                              '{2}'.format(filter, len(science),
+                                           ', '.join(sorted(science))),
+                              LBCgoWarning)
+                continue
         else:
             print('Using existing {0}'.format(flatname))
 

@@ -280,3 +280,78 @@ def test_lbcgo_skyflattest_windows_skipped_silently(raw_dir, work_dir):
         _run(raw_dir, work_dir / 'out')
     assert not [c for c in caught if issubclass(c.category, LBCgoWarning)
                 and 'partial' in str(c.message)]
+
+
+# ---------------------------------------------------------------------------
+# A3: a filter without a usable flat is skipped, not the end of the run
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def saturated_r_raw(raw_dir):
+    """g-SLOAN with good flats; r-SLOAN whose flats are all saturated."""
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    _object(raw_dir, 'lbcb.20230101.000002.fits', 'r-SLOAN')
+    for i in range(3):
+        write_lbc_file(raw_dir, f'lbcb.20230101.00031{i}.fits',
+                       imagetyp='flat', filter_name='r-SLOAN',
+                       object_name='SkyFlat', lbcobnam='SkyFlat',
+                       pixel_value=60000.0)
+    return raw_dir
+
+
+def _lbcgo_warnings(caught):
+    from LBCgo.exceptions import LBCgoWarning
+    return [str(c.message) for c in caught
+            if issubclass(c.category, LBCgoWarning)]
+
+
+@pytest.mark.parametrize('order', [None, ['r-SLOAN', 'g-SLOAN']])
+def test_lbcgo_skips_filter_with_saturated_flats(saturated_r_raw, work_dir,
+                                                  order):
+    """All r flats saturated: r is skipped with a warning naming its science
+    frames, and g is still reduced, whichever filter comes first."""
+    import warnings as _w
+    out = work_dir / 'out'
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter('always')
+        _run(saturated_r_raw, out, filter_names=order)
+    msgs = _lbcgo_warnings(caught)
+    assert any('No master flat for r-SLOAN' in m and 'saturated' in m
+               for m in msgs)
+    assert any('Skipping filter r-SLOAN' in m and
+               'lbcb.20230101.000002.fits' in m for m in msgs)
+    assert len(_chip_files(out, 'NGC891', 'g-SLOAN')) == N_CHIPS
+    assert not (out / 'NGC891' / 'r-SLOAN').exists()
+    assert not (out / 'flat.r-SLOAN.fits').exists()
+
+
+def test_lbcgo_skips_filter_without_flats(raw_dir, work_dir):
+    """Object frames in a filter with no sky flats at all: skipped too."""
+    import warnings as _w
+    _object(raw_dir, 'lbcb.20230101.000001.fits', 'g-SLOAN')
+    _flats(raw_dir, 'lbcb', 'g-SLOAN')
+    _object(raw_dir, 'lbcb.20230101.000002.fits', 'i-SLOAN')
+    out = work_dir / 'out'
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter('always')
+        _run(raw_dir, out)
+    msgs = _lbcgo_warnings(caught)
+    assert any('no sky flats' in m and 'i-SLOAN' in m for m in msgs)
+    assert any('Skipping filter i-SLOAN' in m for m in msgs)
+    assert len(_chip_files(out, 'NGC891', 'g-SLOAN')) == N_CHIPS
+
+
+def test_lbcgo_failed_rebuild_does_not_reuse_old_flat(saturated_r_raw,
+                                                      work_dir):
+    """A per-chip-normalized flat.r-SLOAN.fits is rebuilt; when the rebuild
+    finds no usable flats, the filter is skipped, not reduced with the old
+    master."""
+    from conftest import write_master_flat
+    out = work_dir / 'out'
+    out.mkdir()
+    write_master_flat(out, filter_name='r-SLOAN')       # no FLATNORM
+    with pytest.warns(Warning):
+        _run(saturated_r_raw, out)
+    assert not (out / 'NGC891' / 'r-SLOAN').exists()
+    assert len(_chip_files(out, 'NGC891', 'g-SLOAN')) == N_CHIPS

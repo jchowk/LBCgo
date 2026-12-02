@@ -11,7 +11,8 @@ from pathlib import Path
 from astropy.io import fits
 from ccdproc import ImageFileCollection
 
-from conftest import N_CHIPS, LBC_KEYWORDS, write_lbc_file, write_master_flat
+from conftest import (N_CHIPS, NX_SCIENCE, LBC_KEYWORDS, write_lbc_file,
+                      write_master_flat)
 
 
 # ---------------------------------------------------------------------------
@@ -510,3 +511,49 @@ def test_legacy_flat_warning_visible_under_lbcproc_filters(overscan_files):
     # ...but LBCgo's own warning gets through
     assert any(issubclass(w.category, LBCgoWarning) and
                'not mosaic-normalized' in str(w.message) for w in caught)
+
+
+# ---------------------------------------------------------------------------
+# make_flatfield: why there is no flat (A3); the path when there is one
+# ---------------------------------------------------------------------------
+
+def _g_flats(raw_dir, values):
+    return [write_lbc_file(raw_dir, f'lbcb.20230101.00050{i}.fits',
+                           imagetyp='flat', filter_name='g-SLOAN',
+                           object_name='SkyFlat', lbcobnam='SkyFlat',
+                           pixel_value=v) for i, v in enumerate(values)]
+
+
+def _make_g(raw_dir, work_dir):
+    from LBCgo.lbcproc import make_flatfield
+    ic = ImageFileCollection(str(raw_dir), keywords=LBC_KEYWORDS)
+    return make_flatfield(ic, filter_name='g-SLOAN',
+                          image_directory=str(work_dir) + '/',
+                          raw_directory=str(raw_dir) + '/', verbose=False)
+
+
+def test_make_flat_returns_path(work_dir, raw_dir):
+    _g_flats(raw_dir, [20000.0, 21000.0])
+    path = _make_g(raw_dir, work_dir)
+    assert Path(path) == work_dir / 'flat.g-SLOAN.fits' and Path(path).exists()
+
+
+def test_make_flat_all_saturated_warns(work_dir, raw_dir):
+    from LBCgo.exceptions import LBCgoWarning
+    _g_flats(raw_dir, [60000.0, 61000.0])
+    with pytest.warns(LBCgoWarning, match=r'all 2 sky flat\(s\) rejected.*'
+                                          r'saturated'):
+        assert _make_g(raw_dir, work_dir) is None
+    assert not (work_dir / 'flat.g-SLOAN.fits').exists()
+
+
+def test_make_flat_chip_saturated_in_every_frame(work_dir, raw_dir):
+    """Chip 3 saturated in every frame (reference chip 2 fine): no flat,
+    since it would have no chip 3, with a warning naming the chip."""
+    from LBCgo.exceptions import LBCgoWarning
+    for f in _g_flats(raw_dir, [20000.0, 21000.0]):
+        with fits.open(f, mode='update') as h:
+            h[3].data[:, :NX_SCIENCE] = 62000.0
+    with pytest.warns(LBCgoWarning, match=r'chip\(s\) 3'):
+        assert _make_g(raw_dir, work_dir) is None
+    assert not (work_dir / 'flat.g-SLOAN.fits').exists()

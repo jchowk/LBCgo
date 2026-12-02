@@ -236,10 +236,15 @@ Stops a real-data run:
       extensions actually present per file; carry the chip list per
       exposure through overscan, flat, extraction, `merge_ldac` and the QA
       table; QA flags the absent chip.
-- [ ] **A3. Saturated flats.** A filter whose flats are all saturated stops
+- [x] **A3. Saturated flats.** A filter whose flats are all saturated stops
       the whole run, even if other filters are fine. Skip that filter with
       a warning (and its science frames, or process them unflattened only
-      on request).
+      on request). Done (2026-12-02): `make_flatfield` returns the flat's
+      path, or None with an `LBCgoWarning` giving the reason (no sky flats;
+      all rejected on the reference chip; or all rejected on some chip);
+      `lbcgo` then skips the filter with a warning naming its science
+      frames, and does not fall back on an older per-chip-normalized
+      master. Unflattened processing on request: not done (no need seen).
 - [x] **A4. Flat normalization box.** `make_flatfield` normalizes on a
       hard-coded `data[500:1500, 2000:2500]`; derive the region from the
       chip shape (also needed for partial readouts, A6). Done:
@@ -275,7 +280,9 @@ Correctness on real data:
       partial readouts; they are A2's.
 - [ ] **A7. Unmatched flats.** Object frames with no flat in their filter,
       or flats with no object frames, need explicit handling (skip with a
-      message, or accept a user-supplied master flat).
+      message, or accept a user-supplied master flat). Partly done with A3:
+      object frames without flats are skipped with a warning; flats without
+      object frames were already ignored. Left: a user-supplied master.
 - [ ] **A8. Flats and outputs keyed by camera and observing run.**
       (Was "V-BESSEL shared by both cameras"; generalized after J1619,
       issue log items 1 and 3a; decided 2026-12-01.)

@@ -91,7 +91,7 @@ def test_lbcgo_clean_removes_data_dir(tmp_path, raw_dir, ic_with_flats):
     import LBCgo.lbcproc as lbcproc
     out = tmp_path / 'reduced'
     out.mkdir()
-    write_master_flat(out, filter_name='g-SLOAN')
+    write_master_flat(out, filter_name='g-SLOAN', flatnorm='MOSAIC')
 
     lbcproc.lbcgo(raw_directory=str(raw_dir), image_directory=str(out),
                   do_astrometry=False, clean=True, verbose=False)
@@ -132,7 +132,7 @@ def test_lbcgo_clean_keeps_target_named_data(tmp_path, raw_dir):
                    lbcobnam='data')
     out = tmp_path / 'reduced'
     out.mkdir()
-    write_master_flat(out, filter_name='g-SLOAN')
+    write_master_flat(out, filter_name='g-SLOAN', flatnorm='MOSAIC')
 
     lbcproc.lbcgo(raw_directory=str(raw_dir), image_directory=str(out),
                   do_astrometry=False, clean=True, verbose=False)

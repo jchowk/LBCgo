@@ -1,6 +1,6 @@
 Items marked (A*), (D*) are planned in `docs/planning/astromatic_path_plan.md`.
 
-- [ ] Work out how to handle only saturated flats. (Right now this just kills the process, even if there are remaining filters w/o saturated flats.) (A3)
+- [x] Work out how to handle only saturated flats (A3). A filter with no usable flat (none, or all saturated) is skipped with a warning naming its science frames; the other filters are still reduced.
 
 - [ ] Flats keyed by camera and observing run (A8). Select and name master flats by (camera, filter): `flat.<lbcb|lbcr>.<filter>.fits`; today r-SLOAN, V-BESSEL, … flats of both cameras are stacked together, or a second camera reuses the first's `flat.<filter>.fits` silently. Give each science frame the flats of its run (within ±30 days); if a run has none in that filter, use the nearest with a warning. Record the flats' date range in the master header. Target directories need the camera too (SCAMP would solve two cameras in one `<object>/<filter>/` as one instrument).
 
