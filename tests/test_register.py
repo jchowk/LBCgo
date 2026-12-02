@@ -1368,7 +1368,8 @@ def test_new_keywords_keep_old_positional_order():
     assert params(go_scamp_joint)[10] == 'verbose'
     assert params(go_swarp)[:3] == ['inputfiles', 'output_filename',
                                     'configfile']
-    assert params(go_swarp)[-2:] == ['output_directory', 'keep_bad_chips']
+    assert params(go_swarp)[-3:] == ['output_directory', 'keep_bad_chips',
+                                     'qa_file']
 
 
 def test_register_shares_gaia_cache_per_target(tmp_path):
@@ -1556,6 +1557,66 @@ def test_swarp_all_chips_flagged_makes_no_mosaic(tmp_path):
     with patch('shutil.which', return_value='/usr/bin/swarp'), \
          pytest.warns(LBCgoWarning, match='earlier run is left in place'):
         go_swarp(files, verbose=False, configfile=str(tmp_path / 'swarp.conf'))
+
+
+def test_swarp_mixed_filters_checked_before_exclusion(tmp_path):
+    """A flagged chip is still part of the same-filter check: leaving the
+    odd one out must not hide a mixed input list."""
+    from LBCgo.lbcregister import go_swarp
+    g = write_lbc_file(tmp_path, 'a.20130600.000000_1.fits', imagetyp='object',
+                       filter_name='g-SLOAN', nx=NX_SCIENCE)
+    r = write_lbc_file(tmp_path, 'b.20130600.000000_1.fits', imagetyp='object',
+                       filter_name='r-SLOAN', nx=NX_SCIENCE)
+    Table(rows=[('a.20130600.000000', 1, True, 'ref_rms')],
+          names=['exposure', 'chip', 'bad', 'reason']).write(
+        tmp_path / 'astrometry_qa.ecsv')
+    with patch('shutil.which', return_value='/usr/bin/swarp'), \
+         pytest.raises(ValueError, match='filter'):
+        go_swarp([str(g), str(r)], verbose=False)
+
+
+def test_swarp_qa_file_option(tmp_path):
+    """qa_file names the QA table to use (not the default name); None uses
+    no QA. ASTRNEXC is written either way."""
+    files = _mosaic_inputs(tmp_path)
+    _qa_with_flags(tmp_path, {('lbcr.20130601.000000', 2): 'ref_rms'})
+    (tmp_path / 'astrometry_qa.ecsv').rename(tmp_path / 'qa_run2.ecsv')
+    _qa_with_flags(tmp_path, {('lbcr.20130600.000000', 1): 'old'})  # stale
+    from LBCgo.exceptions import LBCgoWarning
+    with pytest.warns(LBCgoWarning, match=r'lbcr\.20130601\.000000_2.*qa_run2'):
+        cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+                         qa_file='qa_run2.ecsv')
+    assert files[3] not in cmd and files[0] in cmd
+    cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+                     qa_file=None)
+    assert all(f in cmd for f in files)
+    h = fits.getheader(tmp_path / 'J1619+3342.lbcr.i.mos.fits')
+    assert h['ASTRNEXC'] == 0 and 'ASTRNBAD' not in h
+
+
+def test_register_qa_file_for_swarp(tmp_path):
+    """go_register gives go_swarp the QA of the solutions it uses: the
+    joint run's qa_file; none after a legacy (per-chip) SCAMP run, whose
+    stale joint QA is removed; the default for SWarp-only reruns."""
+    from LBCgo.lbcregister import go_register
+    fdir = tmp_path / 'J1619+3342' / 'i-SLOAN'
+    fdir.mkdir(parents=True)
+    _mosaic_inputs(fdir)
+
+    def run(**kw):
+        with patch('LBCgo.lbcregister.go_swarp') as sw, \
+             patch('LBCgo.lbcregister.go_scamp_joint'), \
+             patch('LBCgo.lbcregister.go_scamp'):
+            go_register(str(fdir), lbc_chips=[1, 2], do_sextractor=False,
+                        verbose=False, **kw)
+        return sw.call_args[1]['qa_file']
+
+    assert run() == 'astrometry_qa.ecsv'
+    assert run(scamp_args={'qa_file': 'qa2.ecsv'}) == 'qa2.ecsv'
+    assert run(do_scamp=False) == 'astrometry_qa.ecsv'
+    _qa_with_flags(fdir, {('lbcr.20130601.000000', 2): 'ref_rms'})
+    assert run(scamp_joint=False) is None
+    assert not (fdir / 'astrometry_qa.ecsv').exists()
 
 
 def test_register_passes_keep_bad_chips(tmp_path):

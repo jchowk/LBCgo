@@ -141,7 +141,9 @@ records the number (``ASTRNEXC``) and the chips (``HISTORY``), as does
 ``.mos.inputs.ecsv`` (meta ``excluded``). If every chip is flagged, no mosaic
 is made. ``keep_bad_chips=True`` (in :func:`~LBCgo.lbcproc.lbcgo`,
 :func:`~LBCgo.lbcregister.go_register` or
-:func:`~LBCgo.lbcregister.go_swarp`) combines them anyway.
+:func:`~LBCgo.lbcregister.go_swarp`) combines them anyway. After a per-chip
+SCAMP run (``scamp_joint=False``) there is no QA: the QA file of an earlier
+joint run is removed and no chips are left out.
 
 Known limitations
 -----------------
