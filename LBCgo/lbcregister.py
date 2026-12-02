@@ -1065,12 +1065,11 @@ def astrometry_flags(inputfiles, qa_file='astrometry_qa.ecsv'):
     """Inputs whose astrometric solution is flagged bad: {file: reason}.
 
     Reads `qa_file` (``astrometry_qa.ecsv`` as written by `go_scamp_joint`;
-    a relative name is looked up in each input's directory) and matches
-    its rows and matches its rows to the chip files
-    to the chip files (``<exposure>_<chip>.fits``) by exposure and chip.
-    `qa_file` None: nothing is flagged. Inputs without a QA
-    file or row (or a QA table without ``exposure``/``chip``/``bad``) are
-    not flagged. Keys are the paths as given.
+    a relative name is looked up in each input's directory) and matches its
+    rows to the chip files (``<exposure>_<chip>.fits``) by exposure and
+    chip. `qa_file` None: nothing is flagged. Inputs without a QA file or
+    row (or a QA table without ``exposure``/``chip``/``bad``) are not
+    flagged. Keys are the paths as given.
     """
     flags, tables = {}, {}
     if qa_file is None:
