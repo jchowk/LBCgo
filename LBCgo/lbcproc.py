@@ -1444,7 +1444,8 @@ def lbcgo(raw_directory='./raw/',
             scamp_iterations=4,
             verbose=True, 
             clean=True,
-            quicklook=True):
+            quicklook=True,
+            keep_bad_chips=False):
     """Process a directory of LBC (Large Binocular Camera) data through the complete reduction pipeline.
     
     This function performs comprehensive data reduction for LBT LBC
@@ -1507,6 +1508,10 @@ def lbcgo(raw_directory='./raw/',
         the target's quick look over all its mosaics, so a second run for
         the other camera adds its filters. A failure here only warns.
         Default: True
+    keep_bad_chips : bool, optional
+        Combine chips whose astrometric solution is flagged by the QA
+        (``astrometry_qa.ecsv``) instead of leaving them out of the mosaic
+        with a warning (see `LBCgo.lbcregister.go_swarp`). Default: False
         
     Returns
     -------
@@ -1724,7 +1729,8 @@ def lbcgo(raw_directory='./raw/',
                         lbc_chips=lbc_chips,
                         astrometric_catalog=astrometric_catalog,
                         scamp_iterations=scamp_iterations,
-                        verbose=verbose)
+                        verbose=verbose,
+                        keep_bad_chips=keep_bad_chips)
 
             # Targets for the quick look, made once after all filters
             for tdir in tgt_dirs:

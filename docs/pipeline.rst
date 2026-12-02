@@ -128,6 +128,15 @@ galaxies with exponential scale lengths up to ~5". For very extended targets use
 ``go_register(swarp_args=dict(back_size=1024))``. Inputs are co-added in sorted
 order, so the same inputs always give the same mosaic.
 
+Chips whose astrometric solution fails the QA (``bad`` in
+``astrometry_qa.ecsv``, written by the joint SCAMP step) are left out of the
+mosaic, with one warning naming each chip and the reason. The mosaic header
+records the number (``ASTRNEXC``) and the chips (``HISTORY``), as does
+``.mos.inputs.ecsv`` (meta ``excluded``). If every chip is flagged, no mosaic
+is made. ``keep_bad_chips=True`` (in :func:`~LBCgo.lbcproc.lbcgo`,
+:func:`~LBCgo.lbcregister.go_register` or
+:func:`~LBCgo.lbcregister.go_swarp`) combines them anyway.
+
 Known limitations
 -----------------
 

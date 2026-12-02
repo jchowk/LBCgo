@@ -303,7 +303,7 @@ Correctness on real data:
         window).
       - Tests: synthetic r flats from both cameras; flats from two epochs
         with different chip ratios.
-- [ ] **A9. Bad astrometric fits.** `astrometry_qa.ecsv` sets `bad`/
+- [x] **A9. Bad astrometric fits.** `astrometry_qa.ecsv` sets `bad`/
       `reason`, but `go_register` only prints the count. Decided
       (2026-12-01): leave flagged chips out of the SWarp input by default,
       with a warning and a record in the mosaic header and
@@ -313,6 +313,11 @@ Correctness on real data:
       (see the logging item in `LBCgo/00ToDo.md`). Still to do: tune
       `max_ref_rms`/`min_xy_contrast` and the per-chip thresholds on more
       fields. Resolves the ToDo "Auto-identify bad astrometric fits".
+      Done (2026-12-02): `go_swarp` leaves flagged chips out
+      (`astrometry_flags`), warns once with each chip and reason, records
+      them in `ASTRNEXC`/`HISTORY` and the inputs table's `excluded`; no
+      mosaic if all are flagged; `keep_bad_chips=True` in `lbcgo`,
+      `go_register`, `go_swarp`. Threshold tuning on more fields remains.
 - [ ] **A10. Flux scale and unit.** Check that SCAMP `FLXSCALE` values are
       sensible on V3 (compare with the ratio of matched-star fluxes and
       with `EXPTIME`), and make the coadd unit ADU/s (PI preference, plan

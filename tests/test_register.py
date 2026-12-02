@@ -1368,7 +1368,7 @@ def test_new_keywords_keep_old_positional_order():
     assert params(go_scamp_joint)[10] == 'verbose'
     assert params(go_swarp)[:3] == ['inputfiles', 'output_filename',
                                     'configfile']
-    assert params(go_swarp)[-1] == 'output_directory'
+    assert params(go_swarp)[-2:] == ['output_directory', 'keep_bad_chips']
 
 
 def test_register_shares_gaia_cache_per_target(tmp_path):
@@ -1478,3 +1478,93 @@ def test_mosaic_header_qa_read_from_filter_directory(tmp_path):
                output_directory=str(target))
     h = fits.getheader(target / 'J1619+3342.lbcr.i.mos.fits')
     assert h['ASTRRMS1'] == pytest.approx(0.03) and h['ASTRNBAD'] == 0
+
+
+# ---------------------------------------------------------------------------
+# A9: chips with flagged astrometry are left out of the mosaic
+# ---------------------------------------------------------------------------
+
+def _qa_with_flags(fdir, flags):
+    """astrometry_qa.ecsv for the _mosaic_inputs chips; `flags` maps
+    (exposure, chip) -> reason for the bad ones."""
+    rows = []
+    for k in range(2):
+        for chip in (1, 2):
+            exp = f'lbcr.2013060{k}.000000'
+            reason = flags.get((exp, chip), '')
+            rows.append((exp, chip, 0.03, 0.02, bool(reason), reason))
+    Table(rows=rows, names=['exposure', 'chip', 'ref_rms_x', 'ref_rms_y',
+                            'bad', 'reason']).write(fdir / 'astrometry_qa.ecsv')
+
+
+def test_astrometry_flags(tmp_path):
+    from LBCgo.lbcregister import astrometry_flags
+    files = _mosaic_inputs(tmp_path)
+    assert astrometry_flags(files) == {}          # no QA file
+    _qa_with_flags(tmp_path, {('lbcr.20130601.000000', 2): 'ref_rms,chip_rms'})
+    assert astrometry_flags(files) == {files[3]: 'ref_rms,chip_rms'}
+
+
+def test_swarp_leaves_out_flagged_chips(tmp_path):
+    """A flagged chip is not given to SWarp; one warning names it and the
+    reason; the header and the inputs table record it."""
+    from LBCgo.exceptions import LBCgoWarning
+    files = _mosaic_inputs(tmp_path)
+    _qa_with_flags(tmp_path, {('lbcr.20130601.000000', 2): 'ref_rms'})
+    with pytest.warns(LBCgoWarning,
+                      match=r'1 chip.*lbcr\.20130601\.000000_2\.fits \(ref_rms\)'):
+        cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'))
+    assert files[3] not in cmd and all(f in cmd for f in files[:3])
+    mos = tmp_path / 'J1619+3342.lbcr.i.mos.fits'
+    h = fits.getheader(mos)
+    assert h['ASTRNEXC'] == 1 and h['ASTRNBAD'] == 1 and h['NINPUT'] == 3
+    assert any('lbcr.20130601.000000_2.fits' in str(x) and 'ref_rms' in str(x)
+               for x in h['HISTORY'])
+    tab = Table.read(tmp_path / 'J1619+3342.lbcr.i.mos.inputs.ecsv')
+    assert len(tab) == 3
+    assert tab.meta['excluded'] == {'lbcr.20130601.000000_2.fits': 'ref_rms'}
+
+
+def test_swarp_keep_bad_chips(tmp_path):
+    import warnings
+    from LBCgo.exceptions import LBCgoWarning
+    files = _mosaic_inputs(tmp_path)
+    _qa_with_flags(tmp_path, {('lbcr.20130601.000000', 2): 'ref_rms'})
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', LBCgoWarning)
+        cmd = _run_swarp(files, configfile=str(tmp_path / 'swarp.conf'),
+                         keep_bad_chips=True)
+    assert all(f in cmd for f in files)
+    h = fits.getheader(tmp_path / 'J1619+3342.lbcr.i.mos.fits')
+    assert h['ASTRNEXC'] == 0 and h['NINPUT'] == 4
+
+
+def test_swarp_all_chips_flagged_makes_no_mosaic(tmp_path):
+    from LBCgo.lbcregister import go_swarp
+    from LBCgo.exceptions import LBCgoWarning
+    files = _mosaic_inputs(tmp_path)
+    _qa_with_flags(tmp_path, {(f'lbcr.2013060{k}.000000', c): 'ref_rms'
+                              for k in range(2) for c in (1, 2)})
+    with patch('shutil.which', return_value='/usr/bin/swarp'), \
+         patch('LBCgo.lbcregister.Popen') as mp, \
+         pytest.warns(LBCgoWarning, match='No mosaic.*all 4'):
+        go_swarp(files, verbose=False, configfile=str(tmp_path / 'swarp.conf'))
+    mp.assert_not_called()
+    assert not list(tmp_path.glob('*.mos.*'))
+    # A mosaic of an earlier run is left, and the warning says so
+    (tmp_path / 'J1619+3342.lbcr.i.mos.fits').write_bytes(b'')
+    with patch('shutil.which', return_value='/usr/bin/swarp'), \
+         pytest.warns(LBCgoWarning, match='earlier run is left in place'):
+        go_swarp(files, verbose=False, configfile=str(tmp_path / 'swarp.conf'))
+
+
+def test_register_passes_keep_bad_chips(tmp_path):
+    from LBCgo.lbcregister import go_register
+    fdir = tmp_path / 'J1619+3342' / 'i-SLOAN'
+    fdir.mkdir(parents=True)
+    _mosaic_inputs(fdir)
+    for kw, expected in ((dict(), False), (dict(keep_bad_chips=True), True)):
+        with patch('LBCgo.lbcregister.go_swarp') as sw:
+            go_register(str(fdir), lbc_chips=[1, 2], do_sextractor=False,
+                        do_scamp=False, verbose=False, **kw)
+        assert sw.call_args[1]['keep_bad_chips'] is expected

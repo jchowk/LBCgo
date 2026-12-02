@@ -85,7 +85,7 @@ Not part of the installed package. One subdirectory per calibration product *ver
 - Unmatched flat fields (object has flat, calibration data doesn't, or vice versa) need careful handling
 - Test images with partial readouts cause failures
 - FIXPIX implementation and saturated flat handling are pending
-- Astrometric fit quality validation is not yet implemented
+- Astrometric QA (`astrometry_qa.ecsv`) leaves flagged chips out of mosaics (`keep_bad_chips=True` keeps them); its thresholds are still to be tuned on more fields
 - Background subtraction and astrometric fits with extended objects (e.g., large galaxies).
 
 ## External Subprocess Calls
