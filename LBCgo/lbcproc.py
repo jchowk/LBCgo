@@ -21,7 +21,7 @@ from ccdproc import  ImageFileCollection,CCDData
 from .lbcregister import *
 from . import masks as lbcmasks
 from . import detector as lbcdetector
-from .headers import (HeaderCollection, read_primary_header,
+from .headers import (HeaderCollection, read_primary_header, read_raw_chip,
                       add_standard_obs_keywords)
 from ccdproc.utils.slices import slice_from_string
 
@@ -188,8 +188,7 @@ def go_overscan(image_collection,
         # Loop through the chips
         for chip in lbc_chips:
             # Create the CCDData version of this chip
-            ccd = CCDData.read(os.path.join(raw_directory, filename), chip,
-                               unit=u.adu)
+            ccd = read_raw_chip(os.path.join(raw_directory, filename), chip)
 
             # Flag saturation on the raw ADU, trimmed like the data
             if make_masks:
@@ -337,7 +336,7 @@ def make_bias(image_collection,
         # Loop through the chips
         for chip in lbc_chips:
             # Create the CCDData version of this chip
-            ccd = CCDData.read(os.path.join(raw_directory, filename), chip, unit=u.adu)
+            ccd = read_raw_chip(os.path.join(raw_directory, filename), chip)
 
             # Fit, subtract overscan
             poly_model = models.Polynomial1D(4)
@@ -661,8 +660,7 @@ def make_flatfield(image_collection,
         accepted = {}
         for chip in lbc_chips:
             # Create the CCDData version of this chip
-            ccd = CCDData.read(os.path.join(raw_directory, filename), chip,
-                               unit=u.adu)
+            ccd = read_raw_chip(os.path.join(raw_directory, filename), chip)
             ccd_filter = ccd.header['filter']
 
             # Fit, subtract overscan
@@ -679,7 +677,8 @@ def make_flatfield(image_collection,
 
             # Check for saturation, matching filters.
             # **Individual chip headers only include 8 letter filter names**
-            if (np.average(ccd.data) <= 55000.) and \
+            # (NaN-safe, so that a stray NaN pixel cannot reject the frame)
+            if (np.nanmean(ccd.data) <= 55000.) and \
                     (ccd_filter == filter_name[:len(ccd_filter)]):
                 accepted[chip] = ccd
 

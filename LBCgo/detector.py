@@ -37,6 +37,7 @@ import astropy.units as u
 from ccdproc.utils.slices import slice_from_string
 
 from . import masks as lbcmasks
+from .headers import read_raw_chip
 
 DEFAULT_TABLE = os.path.join(os.path.dirname(__file__), 'conf',
                              'lbc_detector.ecsv')
@@ -504,7 +505,7 @@ def measure_gain_rdnoise(flat1, flat2, bias1, bias2, sigma=4.0, cell=50):
 
 def _overscan_corrected_chip(filename, chip, box):
     """Overscan-subtracted, trimmed data of one chip (central ``box``)."""
-    ccd = CCDData.read(filename, chip, unit=u.adu)
+    ccd = read_raw_chip(filename, chip)
     data = np.asarray(ccd.data, dtype=float)
     bias = slice_from_string(ccd.header['BIASSEC'], fits_convention=True)
     trim = slice_from_string(ccd.header['TRIMSEC'], fits_convention=True)

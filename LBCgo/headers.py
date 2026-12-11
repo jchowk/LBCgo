@@ -15,6 +15,8 @@ and ``HDUList.writeto`` refuses to write a header that still holds it.
 - `read_primary_header` is ``fits.getheader`` followed by `clean_header`.
 - `add_standard_obs_keywords` copies LBC's ``MJD_OBS``/``DATE_OBS`` to the
   FITS-standard ``MJD-OBS``/``DATE-OBS`` that SExtractor and SCAMP read.
+- `read_raw_chip` reads one chip of a raw frame as ``CCDData`` without
+  astropy's ``BLANK`` substitution (see its docstring).
 """
 
 import os
@@ -24,10 +26,12 @@ from glob import glob
 import numpy as np
 from astropy.io import fits
 from astropy.io.fits.verify import VerifyError, VerifyWarning
+from astropy.nddata import CCDData
 from astropy.table import MaskedColumn, Table
+import astropy.units as u
 
 __all__ = ['HeaderCollection', 'clean_header', 'read_primary_header',
-           'header_values', 'add_standard_obs_keywords']
+           'header_values', 'add_standard_obs_keywords', 'read_raw_chip']
 
 # LBC writes the observation time with underscores; SCAMP and SExtractor
 # read only the FITS-standard names (otherwise SCAMP's epoch is 0.0).
@@ -219,3 +223,29 @@ class HeaderCollection:
         if unique:
             return sorted({v for v in vals if v is not None})
         return vals
+
+
+def read_raw_chip(path, chip, unit=u.adu):
+    """One chip of a raw LBC frame as ``CCDData``, with no NaN pixels from
+    ``BLANK``.
+
+    Raw LBC frames store 16-bit integers with ``BZERO = 32768`` and
+    ``BLANK = 0``. Reading them, astropy replaces the stored value 0, a
+    physical **32768 ADU**, with NaN. Those are valid pixels: about 10-20
+    per science chip and hundreds per sky flat at 30-40 kADU. A single NaN
+    made `make_flatfield` reject the frame. ``ignore_blank=True`` keeps the
+    value. ``BLANK`` is then dropped from the header, since it does not
+    apply to the float data and later reads would warn about it.
+
+    Parameters
+    ----------
+    path : str
+        Raw multi-extension frame.
+    chip : int
+        Extension number (1-4).
+    unit : astropy unit or None, optional
+        ``CCDData`` unit. Default: ``u.adu``
+    """
+    ccd = CCDData.read(path, chip, unit=unit, ignore_blank=True)
+    ccd.header.remove('BLANK', ignore_missing=True)
+    return ccd

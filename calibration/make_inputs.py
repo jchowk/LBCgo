@@ -92,7 +92,8 @@ def _matches(value, wanted):
 
 def chip_level(path, chip=2, box=500):
     """Overscan-subtracted median of a central box of one chip [ADU]."""
-    with fits.open(path) as hdul:
+    # ignore_blank: raw BLANK = 0 would turn 32768-ADU pixels into NaN
+    with fits.open(path, ignore_blank=True) as hdul:
         hdr = hdul[chip].header
         data = hdul[chip].data.astype(float)
     data = (data[slice_from_string(hdr['TRIMSEC'], fits_convention=True)]
