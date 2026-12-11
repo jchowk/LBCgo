@@ -18,7 +18,7 @@ consuming (plan §1.1, D8).
 | Phase 0 | Astromatic path brought to its best state on synthetic tests | §2 | done (record below) |
 | A | Robustness to known failure modes; first real-data checks | §3 | open (A1, A4–A6, A13, A15, A16, A18 done) |
 | B | Validation harness and baseline numbers on V1–V6 | §4 | open |
-| C | Extended-target mode (science sky model feeding SExtractor and SWarp) | §5 | open (SExtractor hook done) |
+| C | Extended-target mode (science sky model feeding SExtractor and SWarp) | §5 | open (SExtractor hook done; V4 prototype and defaults, §5.1) |
 | D | Photometric flatness across the mosaic and flux calibration (Gaia) | §6 | open |
 | later | Static distortion model, native back-end | plan §6 | deferred |
 
@@ -394,6 +394,14 @@ Correctness on real data:
       band is re-queried over the cone enclosing both when they overlap
       (≤ 1.5× the larger), so it only grows. The SExtractor version is now
       recorded too (`astrometry_qa.ecsv` metadata, mosaic `SEXVERS`).
+- [x] **Raw `BLANK = 0` turned 32768-ADU pixels into NaN** (found on V4,
+      2026-12-11). Raw frames are uint16 with `BZERO 32768` and `BLANK 0`;
+      astropy maps the stored 0 (physical 32768) to NaN, and one NaN made
+      `make_flatfield` reject the frame (every B flat on chips 1 and 4 of the
+      2014-11-20 data, so B was skipped). Fixed in PR #35:
+      `headers.read_raw_chip` with `ignore_blank=True` for all raw reads,
+      and a NaN-safe flat level check; tests in `tests/test_raw_blank.py`.
+
 ## 4. Stage B — validation harness and baseline
 
 The harness (`LBCgo/register/qa.py`) is written against the astromatic
@@ -532,6 +540,52 @@ Resolves the ToDo items "Alignment in presence of extended sources" and
 "Background estimation in presence of extended sources" for the astromatic
 path.
 
+### 5.1 V4 results: NGC 891, 2014-11-20 (run 2026-12-11)
+
+Full record: `docs/planning/v4_ngc891/REDUCTION_NOTES.md` (prototype code and
+driver scripts alongside). Data: LBCB U-spec 6×200 s and B 3×150 s, LBCR I
+6×200 s and V 3×150 s. NGC 891 lies wholly on chip 2 (D25 covers ~50% of the
+chip); chips 1, 3, 4 are galaxy-free; crowded field (b ≈ −17°).
+
+- **Astrometry is unaffected by the galaxy with the current defaults**
+  (`BACK_SIZE 32`, `DEBLEND_MINCONT 1e-4`, §2.3). 75–96% of the Gaia stars
+  projected on the galaxy body are detected, against 32–59% with
+  `BACK_SIZE 256`/`DEBLEND_MINCONT 0.005`. The WCS of all detection variants
+  agree to ≤ 20 mas rms, and chip 2 has the lowest match rms in every band.
+  The flattened detection image (`subtracted_image=`) raises clean on-body
+  detections a little but does not change the solution. The V4 acceptance
+  item "≥ 90% of Gaia stars on the body detected" is met in B and V (0.96,
+  0.94), not quite in U and I (0.75, 0.82).
+- **SWarp's mesh truncates the galaxy.** `BACK_SIZE 512` cuts the
+  minor-axis profile at 100–150″ and leaves a negative moat (−0.3 to −0.75σ
+  per 0.9″ pixel) at 110–200″; 1024 moves the truncation out ~40″ and keeps
+  the moat. The mesh also over-subtracts the halos of bright stars.
+- **The focal-plane sky model works.** Prototype in
+  `docs/planning/v4_ngc891/lbc_extsky.py`: per exposure, an order-2 polynomial
+  in tangent-plane coordinates shared by the four chips plus one offset per
+  chip, fitted outside the galaxy ellipse and an iterative source mask on 16×
+  binned pixels. It keeps the light to ~300–360″ with no moat. The I/B, V/B
+  and U/B count-rate ratios stay constant to 210–270″, so this is galaxy
+  light, not sky error. Recommended defaults from the sensitivity runs:
+  - order 2 (order 1 fails in I);
+  - galaxy mask ≈ 1.5×D25 along the major axis and ≥ 3×D25 along the minor
+    axis for edge-on galaxies (8.5′×2.5′ semi-axes let galaxy light into the
+    fit; 10′×4′ did not);
+  - then a masked 256-px mesh on the residuals, held at 0 inside the galaxy
+    mask. This brings the I-band far-field rms back to SWarp-512's level.
+- Masked fraction on chip 2: 50% galaxy, ~22% of pixels usable, so the
+  ">60% masked" warning would not have fired.
+- Remaining: faint steps at the chip-2 edges where per-chip offsets are
+  uncertain at the few-ADU level; the zero is set 5–7.5′ off the plane, which
+  only offset sky frames can confirm.
+
+Tasks added:
+- [ ] `go_register`: pass a **per-chip** `subtracted_image` (today
+      `sextractor_args` is one dict for every file). A suffix convention such
+      as `<base>_<chip>.det.fits` would do.
+- [ ] `go_swarp` docstring: state that 512 *and* 1024 truncate galaxies
+      larger than ~2′ off the plane, and point to extended-target mode.
+
 ## 6. Stage D — photometric flatness and flux calibration
 
 Added 2026-12-01 from the re-reductions of J1619+3342 (2013.06, 2014.06)
@@ -583,6 +637,72 @@ Tasks:
       (Gaia Collaboration 2023 synthetic photometry; BEST star photometry).
       Resolves the ToDo "BESTstars / Gaia XRP spectra for photometric
       calibration".
+
+### 6.1 Findings from the NGC 891 run (V4, 2026-12-11)
+
+Zero points for the NGC 891 coadds with a prototype,
+`docs/planning/v4_ngc891/lbc_photcal.py`; results and caveats in
+`REDUCTION_NOTES.md` §6. Bearing on D1–D5:
+
+- **Saturated stars are invisible to `FLUX_MAX`/`SATURATE` in coadds.** The
+  mask step gives saturated input pixels zero weight, so a saturated star has
+  a hole in its core in the coadd. Photometry must flag sources with zero- or
+  low-weight pixels within ~1″ of the centre (the prototype builds a flag
+  image from the weight map). Without this, Gaia-based zero points scattered
+  by 0.25–1.2 mag. The same applies to the per-chip zero points of D1/D2.
+- **Overlap of Gaia XP with unsaturated stars (D5).** In 150–200 s
+  exposures, stars saturate at B, V ≈ 16–17, I ≈ 17 and U ≈ 16.5, while XP
+  (and GSPC) stop at G ≈ 17.65. Only 40–55 GSPC stars survive in B and V,
+  none in I or U. A bridge to a fainter catalogue was needed: Pan-STARRS1
+  g, r, i → JKC B, V, I with quadratics in g−r fitted *in-field* to the GSPC
+  stars (0.3 < g−r < 1.2; rms 0.019/0.012/0.009). It agrees with GSPC to
+  ≤ 0.002 mag where both exist. Gaia DR3 GSPC (JKC already standardised to
+  Landolt) worked as the reference without synthesising LBC passbands. D5's
+  own passbands would remove the colour-term step.
+- **U-spec has no in-field route** (GSPC U saturates; PS1 has no u). It
+  needs short U exposures or a catalogue with u ≳ 17. SA98 GSPC and Landolt
+  U zero points also differ by 0.07 mag with very different colour terms.
+- **Standard fields taken in 2–3 s do not transfer.** SA98 → NGC 891
+  count-rate zero points differ by 0.15–0.25 mag for ΔX = 0.34 (implied
+  k = 0.45–0.74). Likely causes are shutter timing at short `EXPTIME` plus
+  changing transparency. In-field calibration is the robust path. Only 9–12
+  Landolt stars stay unsaturated even in 2–3 s.
+- **SCAMP `FLXSCALE` is not a transparency measure.** In LBCR I it scattered
+  by 8% across six exposures without tracking the simultaneous LBCB U frames
+  (1.6%); B and V dip together (4–5%) in one exposure, which is real. Coadds
+  of the same data with different SCAMP runs differ in normalisation by up to
+  2.6% (B). Every coadd needs its own zero point; a count-rate zero point
+  (`ZP + 2.5 log10⟨1/(FLXSCALE·EXPTIME)⟩`) is comparable across coadds.
+- **Spatial structure:** residuals in a 3×3 grid have rms 1.1–1.7% (NGC 891)
+  and up to 3.6% (SA98 I). This is consistent with the chip-to-chip pattern
+  above, and confirms that D3/D4 are needed before ≤ 1% photometry.
+- **`SATURATE` in chip headers** stays 65536 after overscan and flat, above
+  what reduced data reach, so SExtractor never sets `FLAGS & 4` and bleeding
+  stars enter SCAMP. In I, SCAMP's `ASTRRMS` was 65/177 mas (x/y), close to
+  the 0.2″ flag threshold. Rejecting the saturation mask bit with SCAMP
+  `IMAFLAGS_MASK 0x1` cut y to 102 mas but raised x to 106 mas and halved the
+  matches, so it is not the fix as configured. Setting a realistic
+  `SATURATE` is untested.
+
+Tasks added:
+- [ ] **D6. `photcal` module** (after `go_swarp`, per coadd):
+      1. SExtractor photometry with a weight-derived core flag;
+      2. curve-of-growth aperture correction;
+      3. GSPC first, PS1→JKC (fitted in-field) when GSPC is saturated or
+         sparse;
+      4. colour term from a standard or rich field, or fitted;
+      5. header keywords `PHOTZP`, `PHOTZPER`, `PHOTCTRM`, `PHOTCTER`,
+         `PHOTCOL`, `PHOTCOL0`, `PHOTBAND`, `PHOTSYS`, `PHOTAPER`, `PHOTREF`,
+         `PHOTPROV`, `PHOTNSTR`, `PHOTRMS` (as written into the V4 coadds),
+         plus a QA PDF.
+
+      Start from `docs/planning/v4_ngc891/lbc_photcal.py`. Tests: synthetic
+      field with planted stars, saturated cores and a known ZP.
+- [ ] Reference-catalogue access: astroquery's VizieR endpoint (`/viz-bin/`)
+      and TAPVizieR were unreachable in 2026-12. The prototype uses VizieR's
+      plain ASU interface on mirrors and the MAST catalogs API for PS1.
+- [ ] A3/A-series: set chip `SATURATE` to the reduced-data level in
+      `go_overscan`/`go_flatfield` (and the coadd's in `_finalize_mosaic`).
 
 ## 7. Later: distortion model and native back-end
 
