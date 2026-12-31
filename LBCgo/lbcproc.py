@@ -9,6 +9,7 @@ import shutil
 from subprocess import Popen
 
 import astropy.units as u
+from astropy.coordinates import SkyCoord
 from astropy.modeling import models
 from astropy.stats import sigma_clipped_stats
 
@@ -544,6 +545,38 @@ def flat_is_mosaic_normalized(flat_file):
     return str(hdr.get('FLATNORM', '')).strip().upper() == 'MOSAIC'
 
 
+def frames_at_one_pointing(headers, radius=10.):
+    """Size of the largest group of frames taken at one telescope position.
+
+    The median of a stack of sky flats rejects a star only if fewer than half
+    of the frames have it on the same pixels, i.e. if the telescope moved by
+    more than the size of a star image between them.
+
+    Parameters
+    ----------
+    headers : list of astropy.io.fits.Header
+        Primary headers. ``TELRA`` (hours) and ``TELDEC`` (degrees) give the
+        position reached; ``OBJRA``/``OBJDEC`` are the requested field and
+        leave out the dither offsets.
+    radius : float, optional
+        Frames closer than this (arcsec) count as one position. Default: 10
+
+    Returns
+    -------
+    int or None
+        The largest number of frames within ``radius`` of one of them; None
+        if any frame has no readable position.
+    """
+    try:
+        pos = SkyCoord([h['TELRA'] for h in headers],
+                       [h['TELDEC'] for h in headers],
+                       unit=(u.hourangle, u.deg))
+    except (KeyError, ValueError, TypeError):
+        return None
+    sep = pos[:, np.newaxis].separation(pos[np.newaxis, :]).arcsec
+    return int((sep < radius).sum(axis=1).max())
+
+
 def make_flatfield(image_collection,
                    filter_name=None,
                    lbc_chips = True,
@@ -566,9 +599,14 @@ def make_flatfield(image_collection,
     chips sit at their relative sensitivity. Frames whose reference chip is
     rejected are skipped on all chips.
 
+    An `LBCgoWarning` is given if at least half of the frames combined were
+    taken at one telescope position (`frames_at_one_pointing`): the median
+    then keeps their stars, which leave dark spots in the science images.
+
     Primary-header keywords: ``NCOMBINE`` (frames combined),
-    ``FLATNORM = 'MOSAIC'``, ``FLATREF`` (reference chip) and ``FLTRELn``
-    (central-box level of chip n relative to the reference chip).
+    ``FLATNORM = 'MOSAIC'``, ``FLATREF`` (reference chip), ``FLTRELn``
+    (central-box level of chip n relative to the reference chip) and
+    ``FLTNSAME`` (most frames at one position, if the headers give it).
 
     Parameters
     ----------
@@ -639,6 +677,8 @@ def make_flatfield(image_collection,
 
     # Frames rejected on the reference chip (saturated or filter mismatch)
     n_rejected = 0
+    # Primary headers of the frames used, for their pointings
+    used_headers = []
 
     # Loop through the files
     for filename in flt_files:
@@ -696,6 +736,8 @@ def make_flatfield(image_collection,
         ref_level = _flat_level(accepted[ref_chip].data)
         if verbose:
             print('Adding {0} to {1} flatfield'.format(filename, filter_name))
+        used_headers.append(
+            read_primary_header(os.path.join(raw_directory, filename)))
 
         for chip, ccd in accepted.items():
             # Fix cosmic rays for unsaturated images:
@@ -733,6 +775,18 @@ def make_flatfield(image_collection,
                           filter_name, ', '.join(map(str, missing))),
                       LBCgoWarning)
         return None
+
+    # The median can't reject stars that sit on the same pixels in half of
+    # the frames or more
+    n_used = len(used_headers)
+    n_same = frames_at_one_pointing(used_headers)
+    if n_same is not None and 2 * n_same >= n_used:
+        warnings.warn('Master flat for {0} may contain stars: {1} of its {2} '
+                      'usable sky flat(s) were taken at one telescope '
+                      'position, so the median keeps their stars, which leave '
+                      'dark spots in the science images. Add flats from other '
+                      'fields or nights.'.format(filter_name, n_same, n_used),
+                      LBCgoWarning)
 
     # After looping files, chips:
     # Create master flat from overscan-subtracted images
@@ -816,6 +870,9 @@ def make_flatfield(image_collection,
                                         'One normalization for all chips')
     output_hdu[0].header['FLATREF'] = (ref_chip,
                                        'Reference chip for normalization')
+    if n_same is not None:
+        output_hdu[0].header['FLTNSAME'] = (n_same,
+                                            'Most frames at one pointing')
 
     # Write the master flat
     flat_path = os.path.join(image_directory, flat_output_name)
