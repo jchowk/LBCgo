@@ -17,9 +17,12 @@ and ``HDUList.writeto`` refuses to write a header that still holds it.
   FITS-standard ``MJD-OBS``/``DATE-OBS`` that SExtractor and SCAMP read.
 - `read_raw_chip` reads one chip of a raw frame as ``CCDData`` without
   astropy's ``BLANK`` substitution (see its docstring).
+- `science_files` selects science frames, including those with a blank
+  IMAGETYP; `chip_extension` finds a chip by EXTNAME in a processed file.
 """
 
 import os
+import re
 import warnings
 from glob import glob
 
@@ -31,7 +34,8 @@ from astropy.table import MaskedColumn, Table
 import astropy.units as u
 
 __all__ = ['HeaderCollection', 'clean_header', 'read_primary_header',
-           'header_values', 'add_standard_obs_keywords', 'read_raw_chip']
+           'header_values', 'add_standard_obs_keywords', 'read_raw_chip',
+           'science_files', 'untyped_science_files', 'chip_extension']
 
 # LBC writes the observation time with underscores; SCAMP and SExtractor
 # read only the FITS-standard names (otherwise SCAMP's epoch is 0.0).
@@ -249,3 +253,71 @@ def read_raw_chip(path, chip, unit=u.adu):
     ccd = CCDData.read(path, chip, unit=unit, ignore_blank=True)
     ccd.header.remove('BLANK', ignore_missing=True)
     return ccd
+
+
+# OBJECT names of calibration frames, compared in lower case
+_CALIBRATION_OBJECTS = ('skyflat', 'domeflat', 'flat', 'bias', 'zero', 'dark')
+
+
+def science_files(collection):
+    """Science frames of a collection: ``IMAGETYP = object``, or untyped.
+
+    Some raw LBC frames have a blank IMAGETYP (e.g. J1717+2814 on
+    2011-05-04, both cameras). They are taken as science frames when OBJECT
+    is set and is not a calibration name (``SkyFlat``, ``Bias``, ...).
+
+    Parameters
+    ----------
+    collection : LBCgo.headers.HeaderCollection or ccdproc.ImageFileCollection
+        Must hold the ``imagetyp`` keyword; untyped frames are only
+        recognized if it also holds ``object``.
+
+    Returns
+    -------
+    ndarray of str
+        File names, in the order of the collection.
+    """
+    science = {str(f) for f in collection.files_filtered(imagetyp='object')}
+    science.update(untyped_science_files(collection))
+    return np.array([f for f in map(str, collection.files) if f in science],
+                    dtype=str)
+
+
+def untyped_science_files(collection):
+    """Frames `science_files` accepts despite a blank or missing IMAGETYP."""
+    summary = collection.summary
+    if summary is None or not {'imagetyp', 'object'} <= set(summary.colnames):
+        return []
+
+    def text(value):
+        return '' if value is None or value is np.ma.masked else str(value).strip()
+
+    return [str(row['file']) for row in summary
+            if not text(row['imagetyp']) and text(row['object']) and
+            not text(row['object']).lower().startswith(_CALIBRATION_OBJECTS)]
+
+
+def chip_extension(path, chip):
+    """Extension number holding LBC chip `chip` in a processed file.
+
+    Files made from a subset of the chips hold only those chips: with
+    ``lbc_chips=[1, 2, 4]`` chip 4 is extension 3. The chip is found from
+    EXTNAME (``LBCCHIP4``); files whose extensions are not named that way
+    are assumed to hold the chips in order from chip 1.
+
+    Raises
+    ------
+    ValueError
+        If the file does not hold the chip.
+    """
+    with fits.open(path) as hdul:
+        names = [str(hdu.header.get('EXTNAME', '')) for hdu in hdul[1:]]
+    found = [re.search(r'chip\s*(\d+)$', n.strip(), re.IGNORECASE)
+             for n in names]
+    numbers = [int(m.group(1)) if m else None for m in found]
+    if not any(found):
+        numbers = list(range(1, len(names) + 1))
+    if chip not in numbers:
+        raise ValueError('{0} does not contain chip {1} (chips present: '
+                         '{2}).'.format(path, chip, numbers))
+    return numbers.index(chip) + 1

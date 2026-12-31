@@ -21,7 +21,8 @@ from ccdproc import  ImageFileCollection,CCDData
 from .lbcregister import *
 from . import masks as lbcmasks
 from . import detector as lbcdetector
-from .headers import (HeaderCollection, read_primary_header, read_raw_chip,
+from .headers import (HeaderCollection, chip_extension, science_files,
+                      untyped_science_files, read_primary_header, read_raw_chip,
                       add_standard_obs_keywords)
 from ccdproc.utils.slices import slice_from_string
 
@@ -129,7 +130,9 @@ def go_overscan(image_collection,
     lbc_chips : bool or list of int, optional
         Chips to process. If True, processes all 4 chips. Default: True
     objects_only : bool, optional
-        If True, restrict to ``IMAGETYP=object`` frames. Default: True
+        If True, restrict to science frames: ``IMAGETYP=object``, or a blank
+        IMAGETYP with a target name (see `LBCgo.headers.science_files`).
+        Default: True
     image_directory : str, optional
         Output directory for overscan-corrected files. Default: './'
     raw_directory : str, optional
@@ -166,7 +169,7 @@ def go_overscan(image_collection,
     # By default we're only doing this to the object files.
     # Flats and biases are corrected when producing the master calibration images.
     if objects_only == True:
-        over_files = image_collection.files_filtered(imagetyp='object')
+        over_files = science_files(image_collection)
     else:
         over_files = image_collection.files
     over_files_out=[]
@@ -310,11 +313,9 @@ def make_bias(image_collection,
     if lbc_chips == True:
         lbc_chips = [1,2,3,4]
 
-    num_lbc_chips = np.size(lbc_chips)
-
     # Create 2D list
     # (from https://stackoverflow.com/questions/7745562/appending-to-2d-lists-in-python)
-    zero_list = [[] for i in range(num_lbc_chips)]
+    zero_list = {chip: [] for chip in lbc_chips}
     num_zero_images = 0
 
     # Loop through the files
@@ -353,12 +354,12 @@ def make_bias(image_collection,
             ccd.data=ccd.data.astype('float32')
 
             # Add the current image to the list
-            zero_list[chip-1].append(ccd)
+            zero_list[chip].append(ccd)
 
     # After looping files, chips:
     # Create master bias from subtracted images
     for chip in lbc_chips:
-        master_zero = ccdproc.combine(zero_list[chip-1],
+        master_zero = ccdproc.combine(zero_list[chip],
                                       #dtype=np.float32,
                                       method='median',sigma_clip=True,
                                       sigma_clip_high_thresh=3.,
@@ -370,7 +371,7 @@ def make_bias(image_collection,
 
         # Remove unneeded header keywords. Makes this consistent
         #   with IRAF treatment.
-        temp_header = output_hdu[chip].header
+        temp_header = output_hdu[-1].header
         del temp_header['trimsec']
         del temp_header['biassec']
         del temp_header['datasec']
@@ -379,7 +380,7 @@ def make_bias(image_collection,
         temp_header['ncombine'] = num_zero_images
 
         # Fill chip-level master header
-        output_hdu[chip].header = temp_header
+        output_hdu[-1].header = temp_header
 
 
     # Write the master bias
@@ -452,11 +453,12 @@ def go_bias(image_collection, bias_file=None,
 
     # Load bias CCDs into a list.
     # We do this here, as it's faster than repeating this for every chip of every file.
-    zero_chips = []
+    zero_chips = {}
+    zero_path = os.path.join(bias_directory, zero_file)
     for chip in lbc_chips:
-         zerochip = CCDData.read(os.path.join(bias_directory, zero_file), chip,
-                                 unit=u.adu)
-         zero_chips.append(zerochip)
+         zero_chips[chip] = CCDData.read(zero_path,
+                                         chip_extension(zero_path, chip),
+                                         unit=u.adu)
     if verbose:
          print('Reading bias frame {0}'.format(zero_file))
 
@@ -472,10 +474,11 @@ def go_bias(image_collection, bias_file=None,
         # Loop through the chips
         for chip in lbc_chips:
             # Create the CCDData version of this chip
-            image = CCDData.read(os.path.join(input_directory, file), chip,
+            image_path = os.path.join(input_directory, file)
+            image = CCDData.read(image_path, chip_extension(image_path, chip),
                                  unit=u.adu)
             # Apply the flat
-            image_zeroed = ccdproc.subtract_bias(image,zero_chips[chip-1])
+            image_zeroed = ccdproc.subtract_bias(image,zero_chips[chip])
 
             # Convert to 32 bit
             image_zeroed.data=image_zeroed.data.astype('float32')
@@ -624,17 +627,15 @@ def make_flatfield(image_collection,
     flt_files = \
      image_collection.files_filtered(imagetyp='flat',object='SkyFlat',filter=filter_name)
 
-    # Create 2D list
-    # (from https://stackoverflow.com/questions/7745562/appending-to-2d-lists-in-python)
-    num_lbc_chips = np.size(lbc_chips)
-    flat_list = [[] for i in range(num_lbc_chips)]
-    num_flat_images = np.zeros(num_lbc_chips,dtype=int)
+    # Keyed by chip number, so that any subset (e.g. [1,2,4]) works
+    flat_list = {chip: [] for chip in lbc_chips}
+    num_flat_images = {chip: 0 for chip in lbc_chips}
 
     # Reference chip for the mosaic-wide normalization.
     ref_chip = 2 if 2 in lbc_chips else lbc_chips[0]
     # One scale factor (1/reference level) per accepted frame, shared by all
     # of that frame's chips.
-    flat_scale = [[] for i in range(num_lbc_chips)]
+    flat_scale = {chip: [] for chip in lbc_chips}
 
     # Frames rejected on the reference chip (saturated or filter mismatch)
     n_rejected = 0
@@ -702,10 +703,10 @@ def make_flatfield(image_collection,
                 go_cleancosmic(ccd)
 
             # Add image and its (frame-wide) scale factor to the lists
-            flat_list[chip-1].append(ccd)
-            flat_scale[chip-1].append(1. / ref_level)
+            flat_list[chip].append(ccd)
+            flat_scale[chip].append(1. / ref_level)
             # Cycle counter
-            num_flat_images[chip-1] += 1
+            num_flat_images[chip] += 1
 
                 # Now do the same for the masks
                 # if num_mask_images[chip-1] <= 1:
@@ -718,13 +719,13 @@ def make_flatfield(image_collection,
                       'OBJECT=SkyFlat) in this filter.'.format(filter_name),
                       LBCgoWarning)
         return None
-    if num_flat_images.sum() == 0:
+    if sum(num_flat_images.values()) == 0:
         warnings.warn('No master flat for {0}: all {1} sky flat(s) rejected '
                       'on reference chip {2} (mean > 55000 ADU, i.e. '
                       'saturated, or filter mismatch).'.format(
                           filter_name, n_rejected, ref_chip), LBCgoWarning)
         return None
-    missing = [chip for chip in lbc_chips if num_flat_images[chip-1] == 0]
+    missing = [chip for chip in lbc_chips if num_flat_images[chip] == 0]
     if missing:
         warnings.warn('No master flat for {0}: every sky flat rejected on '
                       'chip(s) {1} (mean > 55000 ADU, i.e. saturated, or '
@@ -738,13 +739,13 @@ def make_flatfield(image_collection,
     master_chips = {}
     for chip in lbc_chips:
         # Grab images for this chip alone
-        chip_list = flat_list[chip-1]
+        chip_list = flat_list[chip]
 
         # TODO Weight the images to avoid adding too much noise. Prob weight by inverse sqrt.
         # Use ccdproc.combine to combine flat images. The scale factors are
         # the frame-wide ones, so the relative chip response survives.
         master_flat = ccdproc.combine(chip_list,
-                                      scale=flat_scale[chip-1],
+                                      scale=flat_scale[chip],
                                       method='median',
                                       sigma_clip=True,
                                       sigma_clip_high_thresh=3.,
@@ -810,7 +811,7 @@ def make_flatfield(image_collection,
 
     # TODO Include list of flatfield images combined in output header
     # Put the combined image number in the top header, as well.
-    output_hdu[0].header['ncombine'] = num_flat_images[ref_chip-1]
+    output_hdu[0].header['ncombine'] = num_flat_images[ref_chip]
     output_hdu[0].header['FLATNORM'] = ('MOSAIC',
                                         'One normalization for all chips')
     output_hdu[0].header['FLATREF'] = (ref_chip,
@@ -946,11 +947,11 @@ def go_flatfield(image_collection,
 
         # For each filter, read the flat field just once, stack into a list.
         # We do this here, as it's faster than repeating this for every chip of every file.
-        flatfield_chips = []
+        flatfield_chips = {}
+        flat_path = os.path.join(flat_directory, flat_filename)
         for chip in lbc_chips:
-             flatchip = CCDData.read(os.path.join(flat_directory, flat_filename), chip,
-                                     unit=None)
-             flatfield_chips.append(flatchip)
+             flatfield_chips[chip] = CCDData.read(
+                 flat_path, chip_extension(flat_path, chip), unit=None)
         if verbose:
              print('\nReading flatfield {0}.'.format(flat_filename))
 
@@ -970,7 +971,7 @@ def go_flatfield(image_collection,
                 'chip-to-chip sensitivity differences uncorrected. Remake '
                 'it with make_flatfield.'.format(flat_filename),
                 LBCgoWarning)
-            norm_values = {chip: float(np.median(flatfield_chips[chip-1]))
+            norm_values = {chip: float(np.median(flatfield_chips[chip]))
                            for chip in lbc_chips}
 
         # Flat-derived mask bits are the same for every image in this filter
@@ -979,10 +980,10 @@ def go_flatfield(image_collection,
         flat_masks = []
         if make_weights:
             for chip in lbc_chips:
-                flat_applied.append(flatfield_chips[chip-1].data /
+                flat_applied.append(flatfield_chips[chip].data /
                                     norm_values[chip])
-                flat_norm = (flatfield_chips[chip-1].data /
-                             np.median(flatfield_chips[chip-1].data))
+                flat_norm = (flatfield_chips[chip].data /
+                             np.median(flatfield_chips[chip].data))
                 fmask = lbcmasks.flat_mask(flat_norm,
                                            vignette_threshold=vignette_threshold,
                                            badpix_threshold=badpix_threshold,
@@ -1012,8 +1013,8 @@ def go_flatfield(image_collection,
             # Loop through the chips
             for idx, chip in enumerate(lbc_chips):
                 # Create the CCDData version of this chip
-                image = CCDData.read(input_path, chip,
-                                     unit=None)
+                ext = chip_extension(input_path, chip)
+                image = CCDData.read(input_path, ext, unit=None)
 
                 # Fix cosmic rays
                 if cosmiccorrect:
@@ -1022,7 +1023,7 @@ def go_flatfield(image_collection,
 
                 # Apply the flat
                 image_normed = ccdproc.flat_correct(image,
-                            flatfield_chips[chip-1],
+                            flatfield_chips[chip],
                             min_value=0.1,
                             norm_value=norm_values[chip])
 
@@ -1034,7 +1035,7 @@ def go_flatfield(image_collection,
 
                 if make_weights:
                     mask = flat_masks[idx].copy()
-                    sat = lbcmasks.read_sidecar(input_path, 'mask', chip)
+                    sat = lbcmasks.read_sidecar(input_path, 'mask', ext)
                     if sat is not None:
                         mask |= sat.astype(np.uint8)
                     if cosmiccorrect:
@@ -1341,8 +1342,8 @@ def go_extractchips(filter_directories,
 
 
             # Read the CCDData version of this chip
-            ccd = CCDData.read(filename, chip,
-                               unit=None)
+            ext = chip_extension(filename, chip)
+            ccd = CCDData.read(filename, ext, unit=None)
             # Create the new HDU, with the FITS-standard observation time
             # that SExtractor/SCAMP need for the epoch (proper motions)
             chip_hdu = ccd.to_hdu()[0]
@@ -1352,7 +1353,7 @@ def go_extractchips(filter_directories,
             # Write the data
             output_hdu.writeto(output_filename, overwrite=True)
             # Split the mask/weight sidecars the same way, if present
-            lbcmasks.extract_sidecar_chips(filename, output_filename, chip)
+            lbcmasks.extract_sidecar_chips(filename, output_filename, ext)
 
             # Keep track of what files we've written.
             chip_files.append(output_filename)
@@ -1452,6 +1453,30 @@ def partial_readouts(directory, filenames):
             elif shapes[n][0] * shapes[n][1] < full[0] * full[1]:
                 out[n] = 'chip shape {0[1]} x {0[0]}, full {1[1]} x {1[0]}'.format(
                     shapes[n], full)
+    return out
+
+
+def repeated_frames(filenames):
+    """Extra copies of the same raw frame, e.g. repeat downloads.
+
+    Two files are copies when their names agree up to ``.fits``
+    (``x.fits``, ``x.fits.gz``, wget's ``x.fits.gz.1``), ignoring a
+    ``' (1)'`` or ``' copy'`` added by a browser or the Finder. Only names
+    are compared. The shortest name of each set is kept.
+
+    Returns
+    -------
+    dict
+        ``{filename: name of the copy kept}`` for the frames to leave out.
+    """
+    copies = {}
+    for name in filenames:
+        frame = re.sub(r'( ?\(\d+\)| copy( \d+)?)$', '', name.split('.fits')[0])
+        copies.setdefault(frame, []).append(name)
+    out = {}
+    for names in copies.values():
+        kept, *extra = sorted(names, key=lambda n: (len(n), n))
+        out.update({name: kept for name in extra})
     return out
 
 
@@ -1634,6 +1659,18 @@ def lbcgo(raw_directory='./raw/',
                       LBCgoWarning)
         non_test_files = [f for f in non_test_files if f not in partial]
 
+    # Use each exposure once. Copies would overwrite each other's output or
+    # be coadded twice. Done after the check above, so that a good copy is
+    # used if another one is unreadable.
+    repeats = repeated_frames(non_test_files)
+    if repeats:
+        warnings.warn('Skipping {0} repeated raw frame(s): {1}'.format(
+                          len(repeats), '; '.join(
+                              '{0} (using {1})'.format(k, v)
+                              for k, v in sorted(repeats.items()))),
+                      LBCgoWarning)
+        non_test_files = [f for f in non_test_files if f not in repeats]
+
     # Create final collection with only non-SkyFlatTest files
     ic0 = HeaderCollection(raw_directory,
                            keywords=keywds, filenames=non_test_files)
@@ -1643,6 +1680,13 @@ def lbcgo(raw_directory='./raw/',
     if num_images == 0:
         print('WARNING: No images found.')
         return None
+
+    # Science frames with a blank IMAGETYP are reduced; say so
+    untyped = untyped_science_files(ic0)
+    if untyped:
+        warnings.warn('{0} frame(s) with a blank IMAGETYP taken as science '
+                      'frames: {1}'.format(len(untyped), ', '.join(untyped)),
+                      LBCgoWarning)
 
     ######### Create the master bias frame (if requested)
     if bias_proc == True:
@@ -1668,7 +1712,7 @@ def lbcgo(raw_directory='./raw/',
     if filter_names == None:
         icX = HeaderCollection(raw_directory,
                         keywords=keywds,
-                        filenames=(ic0.files_filtered(imagetyp='object')).tolist())
+                        filenames=science_files(ic0).tolist())
         filter_names = icX.values('filter',unique=True)
 
     # Target directories registered in this run (realpath -> path), for
@@ -1698,8 +1742,17 @@ def lbcgo(raw_directory='./raw/',
                           'FLATNORM = MOSAIC); rebuilding it.'.format(flatpath),
                           LBCgoWarning)
             remake = True
+        elif os.path.lexists(flatpath):
+            # A master made for fewer chips cannot serve this run
+            remake = False
+            try:
+                for chip in lbc_chips:
+                    chip_extension(flatpath, chip)
+            except ValueError as err:
+                warnings.warn('{0} Rebuilding it.'.format(err), LBCgoWarning)
+                remake = True
         else:
-            remake = not os.path.lexists(flatpath)
+            remake = True
         if remake:
             made = make_flatfield(ic1,verbose=verbose,
                                   lbc_chips=lbc_chips,
@@ -1709,7 +1762,7 @@ def lbcgo(raw_directory='./raw/',
                 # No usable flat (make_flatfield said why): skip this
                 # filter rather than stop the run, and never fall back on
                 # an older master of the wrong normalization (A3)
-                science = ic1.files_filtered(imagetyp='object').tolist()
+                science = science_files(ic1).tolist()
                 warnings.warn('Skipping filter {0}: no master flat, so its '
                               '{1} science frame(s) are not reduced: '
                               '{2}'.format(filter, len(science),
