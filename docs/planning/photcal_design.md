@@ -183,11 +183,19 @@ no `PHOTZP`. Between 10 and 30 stars, or a U band without SDSS, sets
    closure is ≤ 0.02 mag in all.
 4. **Pipeline:** `go_photcal`, the `go_register` option, a zero-point column in
    the quick look, documentation.
+5. **Tutorial** in `docs/` (PI request, 2026-12-31): photometry of a mosaic
+   from start to finish, i.e. calibrate it, read the QA, measure sources, and
+   turn fluxes into standard and AB magnitudes with the color term and errors.
+   Every command is run on a real mosaic before it goes in.
 
 One pull request per step.
 
 ## 7. Open points
 
+- **Per-exposure, per-chip zero points** (D2, D4). `photcal` works on finished
+  mosaics, so it can't correct SCAMP's flux scale per exposure or chip-to-chip
+  offsets. PI, 2026-12-31: mosaics first; per chip later, if it proves
+  necessary. It would start as a diagnostic, after step 2.
 - The NGC 891 I-band color term. More unsaturated I stars (short exposures or
   another field) would settle it.
 - Whether to replace the provisional U zero points in the NGC 891 headers with
