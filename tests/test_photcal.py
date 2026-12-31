@@ -311,12 +311,24 @@ def test_few_stars(tmp_path):
 
 
 @needs_sex
-def test_narrow_color_range_without_color_term_is_provisional(tmp_path):
+def test_similar_colors_without_color_term_is_provisional(tmp_path):
+    """Colors within 0.01 mag (their errors) say nothing about c."""
     path, ref = make_mosaic(tmp_path)
-    narrow = ref[np.abs(ref['true_color'] - 0.6) < 0.2]
-    r = photcal.measure_zeropoint(path, narrow)
+    ref['r'] = ref['g'] - 0.6 + np.random.default_rng(1).normal(
+        0, 0.01, len(ref))
+    r = photcal.measure_zeropoint(path, ref)
     assert r['n'] >= photcal.MIN_STARS_COLOR
     assert r['c'] == 0 and r['provisional']
+
+
+@needs_sex
+def test_narrow_color_range_is_fitted_if_well_measured(tmp_path):
+    """Many stars over 0.4 mag, as r-i in the i band."""
+    path, ref = make_mosaic(tmp_path)
+    r = photcal.measure_zeropoint(
+        path, ref[np.abs(ref['true_color'] - 0.6) < 0.2])
+    assert r['n'] >= photcal.MIN_STARS_COLOR and not r['provisional']
+    assert r['c'] == pytest.approx(CTERM, abs=4 * r['e_c'])
 
 
 @needs_sex
