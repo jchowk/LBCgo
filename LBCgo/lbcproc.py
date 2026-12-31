@@ -1456,6 +1456,30 @@ def partial_readouts(directory, filenames):
     return out
 
 
+def repeated_frames(filenames):
+    """Extra copies of the same raw frame, e.g. repeat downloads.
+
+    Two files are copies when their names agree up to ``.fits``
+    (``x.fits``, ``x.fits.gz``, wget's ``x.fits.gz.1``), ignoring a
+    ``' (1)'`` or ``' copy'`` added by a browser or the Finder. Only names
+    are compared. The shortest name of each set is kept.
+
+    Returns
+    -------
+    dict
+        ``{filename: name of the copy kept}`` for the frames to leave out.
+    """
+    copies = {}
+    for name in filenames:
+        frame = re.sub(r'( ?\(\d+\)| copy( \d+)?)$', '', name.split('.fits')[0])
+        copies.setdefault(frame, []).append(name)
+    out = {}
+    for names in copies.values():
+        kept, *extra = sorted(names, key=lambda n: (len(n), n))
+        out.update({name: kept for name in extra})
+    return out
+
+
 def lbcgo(raw_directory='./raw/',
             image_directory='./',
             lbc_chips=True,
@@ -1634,6 +1658,18 @@ def lbcgo(raw_directory='./raw/',
                           for k, v in sorted(partial.items()))),
                       LBCgoWarning)
         non_test_files = [f for f in non_test_files if f not in partial]
+
+    # Use each exposure once. Copies would overwrite each other's output or
+    # be coadded twice. Done after the check above, so that a good copy is
+    # used if another one is unreadable.
+    repeats = repeated_frames(non_test_files)
+    if repeats:
+        warnings.warn('Skipping {0} repeated raw frame(s): {1}'.format(
+                          len(repeats), '; '.join(
+                              '{0} (using {1})'.format(k, v)
+                              for k, v in sorted(repeats.items()))),
+                      LBCgoWarning)
+        non_test_files = [f for f in non_test_files if f not in repeats]
 
     # Create final collection with only non-SkyFlatTest files
     ic0 = HeaderCollection(raw_directory,
