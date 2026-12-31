@@ -1,7 +1,8 @@
 # `photcal`: zero points for LBCgo mosaics (design)
 
 Status: 2026-12-31. P1 and P3–P5 approved by the PI; P2 revised after the PI's
-comment that AB is preferred (§3.1). No code yet. Implements task D6 of
+comment that AB is preferred (§3.1). Step 1 (§6) is done: `LBCgo/photcal.py`,
+`tests/test_photcal.py`. Implements task D6 of
 `astromatic_path_plan.md` §6.1, and D2/D5 in part. Prototypes: NGC 891
 (`v4_ngc891/lbc_photcal.py`, `08`–`10`, Johnson-Kron-Cousins) and J1717+2814
 (`calibrate_J1717.py`, SDSS; kept with the data in
@@ -95,13 +96,14 @@ color. There is no conflict, and both are written:
 - **The color term is the same for both.** Its color is always in the
   standard system (e.g. B−V in Vega), never in AB.
 - **`PHOTABOF`** is one constant per band from a small table with its source:
-  - JKC: a published AB − Vega set, roughly +0.8, −0.1, 0.0, +0.2, +0.45 mag in
-    U, B, V, R, I. Published sets differ by a few 0.01 mag, more in U, since
-    they depend on the adopted passbands and Vega spectrum. This error affects
-    `PHOTZPAB` only, which is why AB is derived and `PHOTZP` is not.
-  - SDSS: nominally AB, except u (−0.04) and z (+0.02).
-  - The values and references are to be checked against the literature in
-    step 1; those quoted here are from memory.
+  - JKC: Willmer (2018, ApJS 236, 47), Table 3, for the Bessell & Murphy
+    (2012) passbands: 0.768, −0.134, −0.017, 0.168, 0.408 in U, B, V, R, I.
+    Blanton & Roweis (2007, AJ 133, 734), Table 1, give 0.79, −0.09, 0.02,
+    0.21, 0.45, for other passbands and another Vega spectrum. This ~0.04 mag
+    uncertainty affects `PHOTZPAB` only, which is why AB is derived and
+    `PHOTZP` is not. `PHOTZPER` does not include it.
+  - SDSS: nominally AB, except u (−0.04) and z (+0.02), from the DR17 flux
+    calibration page, which calls these good to no better than 0.01 mag.
 
 ## 4. Module
 
@@ -167,6 +169,12 @@ no `PHOTZP`. Between 10 and 30 stars, or a U band without SDSS, sets
    *Done when* applying the header to 12" fluxes recovers the planted
    magnitudes within the expected noise over several seeds, and flipping the
    correction's sign makes the test fail.
+   *Done.* Closure is within 0.01 mag for seeing of 0.7–1.6". On the real
+   mosaics (DR4 GSPC; read only), new minus header is −0.008, −0.008, −0.007
+   (J1717 g, r, i), −0.022 (u), −0.003, +0.003, −0.013 (NGC 891 B, V, I) and
+   +0.074 (U, against the provisional value); against SDSS, J1717 agrees to
+   0.004 in all four bands. Still to come: `PHOTZPER` lacks the spread between
+   references (0.01 mag in g, r, i; 0.02 in u), which needs step 2.
 2. **Catalogs:** the three queries, cache and fallback, tested on small saved
    responses; one optional live test.
 3. **Real data, reading the mosaics only:** J1717 and NGC 891.
