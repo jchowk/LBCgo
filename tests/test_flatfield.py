@@ -557,3 +557,88 @@ def test_make_flat_chip_saturated_in_every_frame(work_dir, raw_dir):
     with pytest.warns(LBCgoWarning, match=r'chip\(s\) 3'):
         assert _make_g(raw_dir, work_dir) is None
     assert not (work_dir / 'flat.g-SLOAN.fits').exists()
+
+
+# ---------------------------------------------------------------------------
+# make_flatfield: stars survive the median if the flats weren't dithered
+# ---------------------------------------------------------------------------
+
+def _pointed_flats(raw_dir, pointings, values=None):
+    """Flats at the given (TELRA, TELDEC), each with a star. The star's
+    column follows the pointing, as on the sky."""
+    files = _g_flats(raw_dir, values or [20000.0] * len(pointings))
+    columns = {p: 10 + 12 * i for i, p in enumerate(sorted(set(pointings)))}
+    for f, (ra, dec) in zip(files, pointings):
+        with fits.open(f, mode='update') as h:
+            h[0].header['TELRA'], h[0].header['TELDEC'] = ra, dec
+            # The requested field is the same for every dither position
+            h[0].header['OBJRA'], h[0].header['OBJDEC'] = P0
+            x = columns[ra, dec]
+            h[2].data[20:23, x:x + 3] *= 1.5
+    return files
+
+
+P0 = ('19:40:00.000', '+27:00:00.00')
+P1 = ('19:40:04.300', '+27:00:44.20')       # dithered by ~70"
+P2 = ('19:39:59.100', '+26:59:30.20')
+P3 = ('17:30:00.000', '+36:00:00.00')
+
+
+def _star_warnings(record):
+    return [str(w.message) for w in record if 'may contain stars'
+            in str(w.message)]
+
+
+@pytest.mark.parametrize('pointings, n_same', [
+    ([P0, P0, P1], 2),              # 2 of 3 (2011-05-04 g and r)
+    ([P0, P0, P1, P2], 2),          # exactly half
+    ([P0], 1),                      # a single flat
+    ([P0, P1], 1),                  # the median of two is their mean
+])
+def test_make_flat_warns_if_stars_survive(work_dir, raw_dir, pointings,
+                                          n_same):
+    from LBCgo.exceptions import LBCgoWarning
+    _pointed_flats(raw_dir, pointings)
+    with pytest.warns(LBCgoWarning, match='{0} of its {1} usable'.format(
+            n_same, len(pointings))):
+        path = _make_g(raw_dir, work_dir)
+    with fits.open(path) as h:
+        assert h[0].header['FLTNSAME'] == n_same
+        assert np.nanmax(h[2].data[20:23]) > 1.1   # star left in
+
+
+@pytest.mark.parametrize('pointings', [[P0, P1, P2], [P0, P0, P1, P2, P3]])
+def test_make_flat_no_warning_if_dithered(work_dir, raw_dir, recwarn,
+                                          pointings):
+    """Same OBJRA/OBJDEC throughout: only the telescope position counts."""
+    _pointed_flats(raw_dir, pointings)
+    path = _make_g(raw_dir, work_dir)
+    assert _star_warnings(recwarn) == []
+    with fits.open(path) as h:
+        assert np.nanmax(h[2].data[20:23]) < 1.1   # star rejected
+
+
+def test_make_flat_pointing_check_ignores_rejected_flats(work_dir, raw_dir):
+    """Only the frames combined count: here the dithered ones saturate."""
+    from LBCgo.exceptions import LBCgoWarning
+    _pointed_flats(raw_dir, [P0, P0, P1, P2, P3],
+                   values=[20000.0, 21000.0, 60000.0, 61000.0, 62000.0])
+    with pytest.warns(LBCgoWarning, match='2 of its 2 usable'):
+        _make_g(raw_dir, work_dir)
+
+
+def test_make_flat_without_pointings(work_dir, raw_dir, recwarn):
+    """No TELRA/TELDEC: nothing to compare, so no warning or keyword."""
+    _g_flats(raw_dir, [20000.0, 21000.0])
+    path = _make_g(raw_dir, work_dir)
+    assert _star_warnings(recwarn) == []
+    assert 'FLTNSAME' not in fits.getheader(path)
+
+
+def test_frames_at_one_pointing_radius():
+    from LBCgo.lbcproc import frames_at_one_pointing
+    h = [fits.Header({'TELRA': '10:00:00.0', 'TELDEC': d})
+         for d in ('+20:00:00', '+20:00:06', '+20:00:30')]
+    assert frames_at_one_pointing(h) == 2
+    assert frames_at_one_pointing(h, radius=3.) == 1
+    assert frames_at_one_pointing(h, radius=60.) == 3

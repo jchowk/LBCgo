@@ -47,6 +47,13 @@ gives the reason and another names the science frames left unreduced; the
 other filters are still processed. An older master flat of that filter
 without ``FLATNORM = 'MOSAIC'`` is not used in its place.
 
+The median removes stars from the flats only if the telescope moved between
+them. If half or more of the flats combined were taken at one position
+(``TELRA``/``TELDEC`` within 10 arcsec), a warning says that stars may remain in
+the master flat; they leave dark spots in the science images. Adding flats from
+other fields or nights removes them. ``FLTNSAME`` in the master's header gives
+the largest number of flats at one position.
+
 Stage 4: Target directory organisation
 ---------------------------------------
 
