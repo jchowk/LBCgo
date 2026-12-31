@@ -18,7 +18,10 @@ dependencies = [
     "astroquery>=0.4.7",
     # Not imported by LBCgo; reaches it via ccdproc (reproject,
     # scikit-image). Floor clears a security advisory (patched in 13.0.0).
-    "pillow>=13.0.0"
+    "pillow>=13.0.0",
+    # Not imported by LBCgo; reaches it via astroquery (beautifulsoup4).
+    # Floor clears security advisories (patched in 4.0.0).
+    "soupsieve>=4.0.0"
 ]
 
 [project.urls]
@@ -35,6 +38,8 @@ docs = [
     # Via sphinx -> requests. Floor clears a security advisory (patched in
     # 2026.10.19).
     "certifi>=2026.10.19",
+    # Via sphinx. Floor clears security advisories (patched in 0.23.1).
+    "docutils>=0.23.1",
 ]
 
 [tool.poetry]
@@ -47,6 +52,7 @@ sphinx = ">=7.0"
 sphinx-autoapi = ">=3.0"
 furo = "*"
 certifi = ">=2026.10.19"
+docutils = ">=0.23.1"
 
 [build-system]
 requires = ["poetry-core>=2.0.0"]
