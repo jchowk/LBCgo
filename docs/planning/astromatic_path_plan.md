@@ -663,10 +663,20 @@ Zero points for the NGC 891 coadds with a prototype,
   needs short U exposures or a catalogue with u ≳ 17. SA98 GSPC and Landolt
   U zero points also differ by 0.07 mag with very different colour terms.
 - **Standard fields taken in 2–3 s do not transfer.** SA98 → NGC 891
-  count-rate zero points differ by 0.15–0.25 mag for ΔX = 0.34 (implied
-  k = 0.45–0.74). Likely causes are shutter timing at short `EXPTIME` plus
-  changing transparency. In-field calibration is the robust path. Only 9–12
+  count-rate zero points differ by 0.12–0.14 mag for ΔX = 0.34 (implied
+  k = 0.35–0.43; corrected 2026-12-12 for the aperture-correction sign).
+  Likely causes are shutter timing at short `EXPTIME` plus changing
+  transparency. In-field calibration is the robust path. Only 9–12
   Landolt stars stay unsaturated even in 2–3 s.
+- **Consistency between references does not validate a zero point.** Until
+  2026-12-12 the prototype driver (`08_zeropoints.py`) added the aperture
+  correction instead of subtracting it, so the zero points were too small by
+  2 × apcor: 0.10–0.18 mag in B, V and I, and 0.27 mag in U, whose transfer
+  from SA98 combines three of them. GSPC and PS1 still agreed, since both used the
+  same biased magnitudes. Independent Landolt-calibrated stars exposed it.
+- **I band is not settled:** the SA98 colour term (−0.026 in V−I) disagrees
+  with Landolt secondaries (−0.110 ± 0.018), and PS1→JKC has its own colour
+  slope in I. Use ±0.05 mag systematic (`REDUCTION_NOTES.md` §6, open points).
 - **SCAMP `FLXSCALE` is not a transparency measure.** In LBCR I it scattered
   by 8% across six exposures without tracking the simultaneous LBCB U frames
   (1.6%); B and V dip together (4–5%) in one exposure, which is real. Coadds
@@ -697,7 +707,9 @@ Tasks added:
          plus a QA PDF.
 
       Start from `docs/planning/v4_ngc891/lbc_photcal.py`. Tests: synthetic
-      field with planted stars, saturated cores and a known ZP.
+      field with planted stars, saturated cores and a known ZP; applying
+      the ZP to the stars' total-aperture fluxes must recover their catalogue
+      magnitudes (this catches the aperture-correction sign error above).
 - [ ] Reference-catalogue access: astroquery's VizieR endpoint (`/viz-bin/`)
       and TAPVizieR were unreachable in 2026-12. The prototype uses VizieR's
       plain ASU interface on mirrors and the MAST catalogs API for PS1.
