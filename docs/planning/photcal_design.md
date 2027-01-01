@@ -197,11 +197,20 @@ no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 st
    from start to finish, i.e. calibrate it, read the QA, measure sources, and
    turn fluxes into standard and AB magnitudes with the color term and errors.
    Every command is run on a real mosaic before it goes in.
+   *Done* ahead of steps 3 and 4 at the PI's request: `docs/photometry.rst`,
+   on J1717 g and r. Add `go_photcal` to it with step 4.
 
 One pull request per step.
 
 ## 7. Open points
 
+- **Query margin.** The bands of a target have slightly different footprints,
+  so `calibrate_mosaic` on each queries the services again (minutes when the
+  ESA archive is slow). The tutorial queries once with a 3' margin;
+  `go_photcal` should do the same.
+- **Flux errors.** SExtractor's `FLUXERR_APER` is too small in mosaics: empty
+  apertures in J1717 g, r give 1.4 times more noise at 2", 1.9 at 4" and 2.5
+  at 6". The tutorial measures it; `mosaic_photometry` could.
 - **Per-exposure, per-chip zero points** (D2, D4). `photcal` works on finished
   mosaics, so it can't correct SCAMP's flux scale per exposure or chip-to-chip
   offsets. PI, 2026-12-31: mosaics first; per chip later, if it proves
