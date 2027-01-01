@@ -198,8 +198,10 @@ no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 st
    of a target share one query, made with a 2' margin. Run on copies of the
    eight J1717 and NGC 891 mosaics, new minus header is as in step 2, the
    pixels are unchanged, and each field is queried once (about 90 s including
-   the fits). `lbcgo(photcal=True)` itself was tested with stand-ins only, not
-   from raw data. The table of color terms in `conf/` is not made; until then
+   the fits). `lbcgo(photcal=True)` was run from raw data on J1500+4836: u, g
+   and r were calibrated in one call (13 min); i needed a second one without
+   chip 4, whose astrometry failed. Against SDSS the header zero points give
+   −0.012, −0.023, −0.007, +0.010 in u, g, r, i. The table of color terms in `conf/` is not made; until then
    `color_terms` gives them by hand.
 5. **Tutorial** in `docs/` (PI request, 2026-12-31): photometry of a mosaic
    from start to finish, i.e. calibrate it, read the QA, measure sources, and
@@ -212,6 +214,12 @@ One pull request per step.
 
 ## 7. Open points
 
+- **Patterns across the field.** In J1500+4836 g, stars are brighter at the
+  edge than in the center by 0.05 (SDSS) to 0.08 mag (PS1). The adopted GSPC
+  has 64 stars, too few to measure it, so `calibrate_mosaic` now uses the
+  largest catalog for that. The fitted surface is saved in `.photcal.ecsv`, to
+  see whether a filter's pattern repeats from field to field; if so, correct
+  the flat (D3).
 - **Bright I stars.** In NGC 891 I the 23 stars with I < 18 are 0.026 mag
   fainter in the mosaic than in PS1, against +0.002 at 18–19. Perhaps
   nonlinearity near saturation; the effect on the zero point is ~0.001 mag.

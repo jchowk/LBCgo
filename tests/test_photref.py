@@ -362,6 +362,43 @@ def test_calibrate_mosaic_skips_provisional_reference(tmp_path):
 
 
 @needs_sex
+def test_pattern_from_larger_catalog(tmp_path):
+    """The adopted catalog has too few stars for the pattern across the
+    field: the largest one measures it, and the error includes it."""
+    path, ref = make_mosaic(tmp_path, tilt=0.10)
+    refs = _references(ref, {'GSPC': 0.0, 'PS1': 0.0, 'SDSS': 0.0})
+    good = np.nonzero(ref['true'] > 17.5)[0]
+    refs['GSPC'] = refs['GSPC'][good[:60]]
+    refs['SDSS'] = refs['SDSS'][good[:130]]
+    r = photcal.calibrate_mosaic(path, references=refs, verbose=False)
+    pattern = r['illumination']
+    assert r['reference'] == 'GSPC' and r['n'] <= 60
+    assert pattern['reference'] == 'PS1' and pattern['n'] > 130
+    assert pattern['rms'] == pytest.approx(0.029, abs=0.005)
+    assert len(r['pattern_stars']) == pattern['n']
+    e2 = (r['e_zp_stat']**2 + r['apcor']['error']**2 + pattern['rms']**2 +
+          r['e_reference']**2)
+    assert r['e_zp'] == pytest.approx(np.sqrt(e2), rel=1e-6)
+
+    # The surface can be rebuilt from the table written by go_photcal
+    meta = Table.read(photcal._write_table(path, r)).meta['pattern']
+    s = r['pattern_stars']
+    terms = np.column_stack([s['x'], s['y'], s['x']**2, s['x'] * s['y'],
+                             s['y']**2])
+    surface = (terms - meta['means']) @ np.array(meta['coeffs'])
+    # Too bright on the left (tilt < 0 there): catalog - LBC > 0
+    slope = np.polyfit(s['x'], surface, 1)[0]
+    half = 1500 * 0.225 / 60 / 2
+    assert slope == pytest.approx(-0.05 / half, rel=0.25)
+
+    # No catalog large enough: the default stays
+    del refs['PS1'], refs['SDSS']
+    r = photcal.calibrate_mosaic(path, references=refs, verbose=False)
+    assert r['illumination'] is None and r['e_zp'] > photcal.DEFAULT_STRUCTURE
+    assert Table.read(photcal._write_table(path, r)).meta['pattern'] is None
+
+
+@needs_sex
 def test_calibrate_mosaic_u_band(tmp_path):
     """u: SDSS first; provisional from GSPC alone."""
     path, ref = make_mosaic(tmp_path, filter_name='SDT_Uspe')

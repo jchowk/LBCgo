@@ -438,8 +438,9 @@ def fit_illumination(resid, x, y, clip=3.0):
 
     `x`, `y` in arcmin from the mosaic center. The surface has zero mean over
     the stars. Returns a dict: ``rms`` of the surface over the stars,
-    ``range`` (2-98%), ``scatter`` of the stars about it, and ``coeffs`` and
-    ``means`` of the terms x, y, x^2, xy, y^2.
+    ``range`` (2-98%), ``scatter`` of the stars about it, ``noise``, the rms
+    expected from that scatter alone, and ``coeffs`` and ``means`` of the
+    terms x, y, x^2, xy, y^2: surface = sum(coeffs * (terms - means)).
     """
     P = np.column_stack([x, y, x**2, x * y, y**2])
     keep = np.isfinite(resid)
@@ -456,7 +457,8 @@ def fit_illumination(resid, x, y, clip=3.0):
     surface = ((P - means) @ b[1:])[keep]
     lo, hi = np.percentile(surface, [2, 98])
     return dict(rms=float(surface.std()), range=(float(lo), float(hi)),
-                scatter=float(sigma), coeffs=b[1:], means=means)
+                scatter=float(sigma), coeffs=b[1:], means=means,
+                noise=float(sigma * np.sqrt(P.shape[1] / keep.sum())))
 
 
 def measure_zeropoint(mosaic, reference, system=None, color_term=None,
@@ -571,6 +573,9 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
     illumination = (fit_illumination(fit['resid'], x, y)
                     if use.sum() >= MIN_STARS_SURFACE else None)
     structure = illumination['rms'] if illumination else DEFAULT_STRUCTURE
+    if illumination:
+        illumination.update(n=int(use.sum()),
+                            reference=str(reference.meta.get('NAME', 'unknown')))
 
     stars = Table(dict(ra=_floats(R['ra'])[use], dec=_floats(R['dec'])[use],
                        x=x, y=y, mag=mag[use], color=color, m_inst=m_inst,
@@ -595,7 +600,9 @@ def calibrate_mosaic(mosaic, system=None, color_term=None, e_color_term=None,
     Fits every catalog and adopts the first, in the order GSPC, PS1, SDSS
     (SDSS first for u), whose zero point is not provisional; failing that,
     the one with most stars. The others are the check: their rms difference
-    from the adopted zero point goes into its error.
+    from the adopted zero point goes into its error. If the adopted one has
+    too few stars to measure the pattern across the field, it is measured
+    with the catalog that has most (`MIN_STARS_SURFACE` or more).
 
     Parameters
     ----------
@@ -615,7 +622,8 @@ def calibrate_mosaic(mosaic, system=None, color_term=None, e_color_term=None,
     dict or None
         The adopted `measure_zeropoint` result, plus ``references``, a Table
         with a row per catalog, and ``e_reference``, the error [mag] due to
-        the choice of catalog (included in ``e_zp``). A u or U zero point
+        the choice of catalog (included in ``e_zp``); ``pattern_stars``, the
+        ``stars`` used for ``illumination``. A u or U zero point
         from GSPC alone is provisional. None if no catalog gives one.
     """
     mosaic = Path(mosaic)
@@ -649,6 +657,16 @@ def calibrate_mosaic(mosaic, system=None, color_term=None, e_color_term=None,
     adopted = firm[0] if firm else max(results, key=lambda n: results[n]['n'])
     out = results[adopted]
 
+    # The pattern belongs to the mosaic, so any catalog can measure it
+    out['pattern_stars'] = out['stars']
+    measured = [n for n in results if results[n]['illumination']]
+    if measured and not out['illumination']:
+        best = max(measured, key=lambda n: results[n]['illumination']['n'])
+        out['illumination'] = results[best]['illumination']
+        out['pattern_stars'] = results[best]['stars']
+        out['e_zp'] = float(np.sqrt(out['e_zp']**2 - DEFAULT_STRUCTURE**2 +
+                                    out['illumination']['rms']**2))
+
     # PS1 in the JKC system is fitted to GSPC, so the two are one reference
     def source(name):
         return 'GSPC' if name == 'PS1' and info['system'] == 'JKC' else name
@@ -674,7 +692,18 @@ def calibrate_mosaic(mosaic, system=None, color_term=None, e_color_term=None,
               f'{out["e_zp"]:.3f} ({info["system"]}), {out["zp_ab"]:.3f} (AB)'
               + ('  PROVISIONAL' if out['provisional'] else ''))
         table.pprint(max_width=-1)
+        print('  pattern across the field: ' + _describe_pattern(out))
     return out
+
+
+def _describe_pattern(result):
+    pattern = result['illumination']
+    if pattern is None:
+        return f'not measured (fewer than {MIN_STARS_SURFACE} stars)'
+    lo, hi = pattern['range']
+    return (f"rms {pattern['rms']:.3f} (noise {pattern['noise']:.3f}), "
+            f"{lo:+.3f} to {hi:+.3f} mag, {pattern['n']} stars of "
+            f"{pattern['reference']}")
 
 
 def write_photometry(mosaic, result):
@@ -751,7 +780,7 @@ def _sidecar(mosaic, suffix):
 
 def _write_table(mosaic, result):
     """Write ``<mosaic>.photcal.ecsv``: a row per reference catalog, with the
-    adopted zero point in the meta data."""
+    adopted zero point and the pattern across the field in the meta data."""
     table = result['references'].copy()
     apcor, pattern = result['apcor'], result['illumination']
     table.meta.update(
@@ -762,7 +791,15 @@ def _write_table(mosaic, result):
         zp_ab=round(result['zp_ab'], 4), c=round(result['c'], 4),
         e_c=round(result['e_c'], 4), provisional=bool(result['provisional']),
         e_reference=round(result['e_reference'], 4),
-        pattern_rms=None if pattern is None else round(pattern['rms'], 4),
+        pattern=None if pattern is None else dict(
+            definition='catalog - LBC [mag] = sum(coeffs * (terms - means)); '
+                       'x, y = mosaic pixel axes [arcmin from center]',
+            reference=pattern['reference'], n=pattern['n'],
+            rms=round(pattern['rms'], 4), noise=round(pattern['noise'], 4),
+            range=[round(v, 4) for v in pattern['range']],
+            terms=['x', 'y', 'x2', 'xy', 'y2'],
+            coeffs=[float(f'{v:.5g}') for v in pattern['coeffs']],
+            means=[float(f'{v:.5g}') for v in pattern['means']]),
         fwhm=round(result['fwhm'], 3), aperture=result['aperture'],
         apcor=round(apcor['value'], 4), e_apcor=round(apcor['error'], 4),
         aperture_total=float(APERTURE_TOTAL))
@@ -801,11 +838,16 @@ def _plot_result(mosaic, result):
 
         ax = axes[1, 0]
         span = max(0.03, 2 * result['rms'])
-        points = ax.scatter(stars['x'][used], stars['y'][used], s=16,
-                            c=stars['resid'][used], cmap='RdBu_r',
+        shown = result['pattern_stars']
+        shown = shown[shown['used']]
+        points = ax.scatter(shown['x'], shown['y'], s=16,
+                            c=shown['resid'], cmap='RdBu_r',
                             vmin=-span, vmax=span, edgecolors='0.5',
                             linewidths=0.3)
         ax.set_aspect('equal')
+        text = _describe_pattern(result).split(', ')
+        ax.set_title('pattern: ' + ', '.join(text[:2]) +
+                     ''.join('\n' + t for t in text[2:]), fontsize=9)
         ax.set_xlabel('x [arcmin from center]')
         ax.set_ylabel('y [arcmin from center]')
         fig.colorbar(points, ax=ax, label='catalog - LBC [mag]')
