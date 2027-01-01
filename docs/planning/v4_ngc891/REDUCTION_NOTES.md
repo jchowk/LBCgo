@@ -282,16 +282,30 @@ with Landolt-calibrated WIYN secondary standards, 17–23 mag):
 * **PS1→JKC in I** has a colour slope of about +0.1 to +0.15 mag per mag of
   V−I relative to Landolt, in the LBT and the WIYN data alike, so it comes
   from the transformation. An I colour term fitted to PS1 has the wrong sign.
+  *Update 2026-12-31:* the wrong sign came from converting with g−r, which
+  levels off for red stars. `LBCgo.photcal` converts R and I with r−i and
+  gets −0.020 ± 0.003, close to SA98. The disagreement with the secondaries
+  (−0.110) remains.
 * **I zero point.** The refit gives 27.550 (`def`) and 27.499 (`ext_bigmesh`),
   0.04 and 0.08 mag below the headers, with 2–3 times the rms of B and V. Use
   a ±0.05 mag systematic in I until this is understood. The LBT − WIYN
   differences in I also grow toward faint stars (−0.06 at I ≈ 18–19, −0.23 at
   I ≈ 22–23); the cause is not known.
+  *Update 2026-12-31:* `photcal` gives 27.585 ± 0.019 (`def`), 0.009 below
+  the header. Its error does not include the disagreement with the
+  secondaries, so the ±0.05 mag still applies.
 * **U** is still the provisional transfer from SA98. Its colour-term error
   (±0.14 per mag of U−B) alone is ±0.18 mag for a hot star at U−B ≈ −0.8.
+  *Update 2026-12-31:* Gaia DR4 GSPC reaches fainter than DR3 and has ~100
+  unsaturated U stars in the field. With them `photcal` gives
+  25.985 ± 0.040 (`def`) and a colour term of +0.045 ± 0.025, both consistent
+  with the transfer. Still provisional (U from XP spectra, no SDSS here); the
+  headers keep the transferred value.
 * **No test covers the aperture correction.** GSPC and PS1 agreed with each
   other because both were fitted with the same biased magnitudes. A test must
   apply the ZP to the 12″ fluxes and recover the catalogue magnitudes.
+  *Update 2026-12-31:* done for `LBCgo.photcal` (`tests/test_photcal.py`),
+  where a flipped sign makes the test fail. The prototype here has no test.
 
 Suggested LBCgo design (once this moves into the package): a `photcal`
 module run after `go_swarp`, per coadd:

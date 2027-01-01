@@ -662,6 +662,8 @@ Zero points for the NGC 891 coadds with a prototype,
 - **U-spec has no in-field route** (GSPC U saturates; PS1 has no u). It
   needs short U exposures or a catalogue with u ≳ 17. SA98 GSPC and Landolt
   U zero points also differ by 0.07 mag with very different colour terms.
+  *Update 2026-12-31:* Gaia DR4 GSPC gives ~100 unsaturated U stars, so there
+  is now a provisional in-field route (`photcal_design.md` §2).
 - **Standard fields taken in 2–3 s do not transfer.** SA98 → NGC 891
   count-rate zero points differ by 0.12–0.14 mag for ΔX = 0.34 (implied
   k = 0.35–0.43; corrected 2026-12-12 for the aperture-correction sign).
@@ -677,6 +679,8 @@ Zero points for the NGC 891 coadds with a prototype,
 - **I band is not settled:** the SA98 colour term (−0.026 in V−I) disagrees
   with Landolt secondaries (−0.110 ± 0.018), and PS1→JKC has its own colour
   slope in I. Use ±0.05 mag systematic (`REDUCTION_NOTES.md` §6, open points).
+  *Update 2026-12-31:* the PS1 slope came from converting with g−r; with r−i
+  (`photcal`) PS1 agrees with SA98, but not with the secondaries.
 - **SCAMP `FLXSCALE` is not a transparency measure.** In LBCR I it scattered
   by 8% across six exposures without tracking the simultaneous LBCB U frames
   (1.6%); B and V dip together (4–5%) in one exposure, which is real. Coadds
