@@ -1111,7 +1111,11 @@ def _qa_chip(directory, name, ra0, dec0, head_shift_arcsec=0.0, nstar=40,
          fits.Column(name='FLAGS', format='I', array=np.zeros(nstar, int)),
          fits.Column(name='MAGERR_AUTO', format='E',
                      array=np.full(nstar, 0.01))], name='LDAC_OBJECTS')
-    fits.HDUList([fits.PrimaryHDU(), cat]).writeto(
+    card = fits.Card('FITSEXT', 1).image + 'END'.ljust(80)
+    imhead = fits.BinTableHDU.from_columns(
+        [fits.Column(name='Field Header Card', format='160A',
+                     array=np.array([card]))], name='LDAC_IMHEAD')
+    fits.HDUList([fits.PrimaryHDU(), imhead, cat]).writeto(
         str(path).replace('.fits', '.cat'))
     cards = [('CRVAL1', ra0), ('CRVAL2', dec0 - head_shift_arcsec / 3600),
              ('CRPIX1', nx / 2), ('CRPIX2', ny / 2), ('CD1_1', -scale),
@@ -1192,6 +1196,377 @@ def test_merge_chip_qa_folds_flags(tmp_path):
     assert list(out['bad']) == [False, True]
     assert out['reason'][1] == 'few_matches,match_rms'
     assert list(out['n_match']) == [180, 1]
+
+
+def _exposure_qa(reasons, chip_bad, n_match=60, match_rms=0.05,
+                 max_ref_rms=0.2):
+    """merge_chip_qa for one exposure: `reasons` are SCAMP's flags."""
+    from LBCgo.lbcregister import merge_chip_qa
+    n = len(reasons)
+    chips = list(range(1, n + 1))
+    qa = Table({'exposure': ['e'] * n, 'chip': chips,
+                'bad': [bool(r) for r in reasons], 'reason': reasons})
+    qa.meta['max_ref_rms'] = max_ref_rms
+    bad = np.array(chip_bad)
+    return merge_chip_qa(qa, Table({
+        'exposure': ['e'] * n, 'chip': chips,
+        'n_match': np.where(bad, 1, n_match),
+        'match_rms': np.where(bad, 0.35, match_rms),
+        'match_dra': np.zeros(n), 'match_ddec': np.zeros(n),
+        'chip_bad': bad,
+        'chip_reason': ['match_rms' if b else '' for b in bad]}))
+
+
+def test_merge_chip_qa_good_chips_survive_a_bad_one(tmp_path):
+    """J1500+4836 i: one misplaced chip raises SCAMP's per-exposure rms;
+    the chips that match the reference stars themselves are kept."""
+    out = _exposure_qa(['ref_rms'] * 3 + ['ref_rms,low_contrast'],
+                       [False, False, False, True])
+    assert list(out['bad']) == [False, False, False, True]
+    assert list(out['waived']) == ['ref_rms'] * 3 + ['']
+    assert out['reason'][3] == 'ref_rms,low_contrast,match_rms'
+
+
+@pytest.mark.parametrize('kw', [
+    dict(chip_bad=[False, False]),                      # nothing explains it
+    dict(chip_bad=[False, True], n_match=9),            # too few stars
+    dict(chip_bad=[False, True], match_rms=0.15, max_ref_rms=0.1),
+])
+def test_merge_chip_qa_keeps_exposure_flag(kw):
+    """The exposure-level flag stands unless another chip explains it and
+    the chip's own match is good."""
+    out = _exposure_qa(['ref_rms', 'ref_rms'], **kw)
+    assert out['bad'][0] and out['reason'][0] == 'ref_rms'
+    assert out['waived'][0] == ''
+
+
+def test_merge_chip_qa_no_ref_match_is_not_waived():
+    out = _exposure_qa(['no_ref_match', ''], [False, True])
+    assert list(out['bad']) == [True, True]
+
+
+# ---------------------------------------------------------------------------
+# Recovery of misplaced chips: search for the position, new start, or left out
+# ---------------------------------------------------------------------------
+
+def _crowded_chip(directory, seed, shift, rotation, related=True):
+    """LBC-sized chip 4 (90 deg on the sky) with 60 reference stars on it
+    among 600 detections, a header WCS off by `shift` (px) and `rotation`
+    (deg), and a cubic distortion of up to ~10 px. Returns the file, the
+    reference catalog, and the stars' (pixel, sky) positions."""
+    from astropy.wcs import WCS
+    rng = np.random.default_rng(seed)
+    nx, ny, scale = 2048, 4608, 0.224 / 3600
+    hdr = fits.Header()
+    hdr['CTYPE1'], hdr['CTYPE2'] = 'RA---TAN', 'DEC--TAN'
+    hdr['CRVAL1'], hdr['CRVAL2'] = 225.17, 48.64
+    hdr['CRPIX1'], hdr['CRPIX2'] = -1769.0, 2239.0
+    hdr['CDELT1'] = hdr['CDELT2'] = 1.0
+    hdr['PC1_1'] = hdr['PC2_2'] = 0.0
+    hdr['PC1_2'] = hdr['PC2_1'] = scale
+    path = Path(directory) / f'lbcr.20160209.00000{seed}_4.fits'
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(
+        np.zeros((ny, nx), 'u1'), hdr)]).writeto(path)
+    # Reference stars over the chip and its surroundings, in the pixel
+    # frame of the header WCS
+    ref = rng.uniform([-1500, -1500], [nx + 1500, ny + 1500], (400, 2))
+    sky = WCS(hdr).pixel_to_world(ref[:, 0], ref[:, 1])
+    center = np.array([nx / 2, ny / 2])
+    t = np.radians(rotation)
+    rot = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    pix = (ref - center) @ rot.T
+    pix = pix * (1 + 4e-3 * np.sum((pix / 2500)**2, axis=1))[:, None] \
+        + center + shift
+    on = np.all((pix > 0) & (pix < [nx, ny]), axis=1)
+    stars = pix[on] if related else rng.uniform(0, [nx, ny], (on.sum(), 2))
+    det = np.vstack([stars + rng.normal(0, 0.1, stars.shape),
+                     rng.uniform(0, [nx, ny], (540, 2))])
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns(
+        [fits.Column(name='XWIN_IMAGE', format='D', array=det[:, 0] + 1),
+         fits.Column(name='YWIN_IMAGE', format='D', array=det[:, 1] + 1),
+         fits.Column(name='FLAGS', format='I', array=np.zeros(len(det), int)),
+         fits.Column(name='MAGERR_AUTO', format='E',
+                     array=np.full(len(det), 0.01))],
+        name='LDAC_OBJECTS')]).writeto(path.with_suffix('.cat'))
+    refcat = _refcat_from(sky, Path(directory) / f'ref{seed}.ldac')
+    return str(path), refcat, pix[on], sky[on]
+
+
+@pytest.mark.parametrize('seed,shift,rotation', [
+    (1, (-8, -75), -1.3), (2, (300, -250), 0.7), (3, (-500, 40), 2.5)])
+def test_align_chip_finds_offset_and_rotation(tmp_path, seed, shift, rotation):
+    """The header found puts the stars within SCAMP's first matching
+    radius (7.5") of their positions; typically within 1"."""
+    from LBCgo.lbcregister import align_chip_to_reference
+    from astropy.wcs import WCS
+    chip, refcat, pix, sky = _crowded_chip(tmp_path, seed, shift, rotation)
+    hdr, info = align_chip_to_reference(chip, refcat)
+    assert hdr is not None
+    assert info['rotation'] == pytest.approx(rotation, abs=0.35)
+    assert info['n_fit'] >= 0.9 * len(pix)
+    assert info['fit_rms'] < 0.15
+    assert hdr['CRVAL1'] == 225.17 and hdr['PV1_1'] == 1 and hdr['PV1_4'] == 0
+    sep = WCS(hdr).pixel_to_world(pix[:, 0], pix[:, 1]).separation(sky).arcsec
+    assert np.median(sep) < 1.0 and sep.max() < 7.5
+
+
+@pytest.mark.parametrize('seed', [4, 5, 6])
+def test_align_chip_rejects_unrelated_catalog(tmp_path, seed):
+    from LBCgo.lbcregister import align_chip_to_reference
+    chip, refcat, _, _ = _crowded_chip(tmp_path, seed, (0, 0), 0.0,
+                                       related=False)
+    assert align_chip_to_reference(chip, refcat)[0] is None
+
+
+def test_align_chip_needs_significant_peak(tmp_path):
+    """A true match is refused when its peak is below the significance
+    asked for."""
+    from LBCgo.lbcregister import align_chip_to_reference
+    chip, refcat, _, _ = _crowded_chip(tmp_path, 1, (-8, -75), -1.3)
+    hdr, info = align_chip_to_reference(chip, refcat, max_false_alarm=1e-300)
+    assert hdr is None and info['n_peak'] > 10
+
+
+def test_align_chip_uses_brightest_sources_only(tmp_path):
+    """In a crowded field the search is limited to the brightest sources:
+    it still finds the chip, and the faint rest is not used."""
+    from LBCgo.lbcregister import align_chip_to_reference
+    chip, refcat, pix, _ = _crowded_chip(tmp_path, 1, (-8, -75), -1.3)
+    cat = chip.replace('.fits', '.cat')
+    t = Table.read(cat, hdu=1)
+    # The true stars come first in the catalog; make them the brightest
+    t['MAG_AUTO'] = np.where(np.arange(len(t)) < len(pix), 18.0, 22.0)
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU(
+        t, name='LDAC_OBJECTS')]).writeto(cat, overwrite=True)
+    hdr, info = align_chip_to_reference(chip, refcat, max_sources=200)
+    full = align_chip_to_reference(chip, refcat)[1]
+    assert hdr is not None and info['n_fit'] >= 0.9 * len(pix)
+    assert info['background'] < 0.7 * full['background']
+
+
+def test_reject_detections_flags_only_given_chips(tmp_path):
+    from LBCgo.lbcregister import merge_ldac, _reject_detections
+    cats = [_qa_chip(tmp_path, f'e_{c}.fits', 244.8, 33.7, seed=c)[0]
+            .replace('.fits', '.cat') for c in (1, 2, 3)]
+    merged = merge_ldac(cats, str(tmp_path / 'e_exp.cat'))
+    before = Path(merged).read_bytes()
+    _reject_detections(merged, [2])
+    with fits.open(merged) as hdul:
+        assert [set(hdul[2 * i].data['FLAGS']) for i in (1, 2, 3)] == \
+            [{0}, {0x80}, {0}]
+    after = Path(merged).read_bytes()
+    assert sum(a != b for a, b in zip(before, after)) == 40   # one per star
+
+
+def test_start_headers_keep_user_ahead_sections(tmp_path):
+    from LBCgo.lbcregister import _write_start_headers, read_head_sections
+    base = str(tmp_path / 'e')
+    chips = [base + f'_{c}.fits' for c in (1, 2, 3)]
+    _write_start_headers(base, chips, {chips[2]: fits.Header({'CRPIX1': 3.})},
+                         '.start')
+    assert [h.get('CRPIX1') for h in read_head_sections(base + '_exp.start')] \
+        == [None, None, 3.0]
+    (tmp_path / 'e_exp.ahead').write_text(
+        'CRPIX1  = 10.0\nEND\nEND\nCRPIX1  = 30.0\nEND\n')
+    _write_start_headers(base, chips, {chips[2]: fits.Header({'CRPIX1': 3.})},
+                         '.start')
+    assert [h.get('CRPIX1') for h in read_head_sections(base + '_exp.start')] \
+        == [10.0, None, 3.0]
+
+
+def _chip_table(n_match, match_rms, reasons):
+    return Table({'n_match': n_match, 'match_rms': match_rms,
+                  'chip_bad': [bool(r) for r in reasons],
+                  'chip_reason': reasons})
+
+
+def test_misplaced_spares_sparse_chip_with_good_match():
+    from LBCgo.lbcregister import _misplaced
+    qa = _chip_table([60, 15, 3, 15, 0], [0.04, 0.04, 0.04, 0.3, np.nan],
+                     ['', 'few_matches', 'few_matches',
+                      'few_matches,match_rms', 'few_matches,match_rms'])
+    assert list(_misplaced(qa)) == [False, False, True, True, True]
+
+
+@pytest.mark.parametrize('rms,n,reasons,better', [
+    (0.03, 60, ['', '', '', 'match_rms'], True),     # others improve
+    (0.0475, 60, ['', '', '', 'match_rms'], False),  # by 5% only
+    (0.03, 50, ['', '', '', 'match_rms'], False),    # by losing stars
+    (0.05, 60, ['', '', '', ''], True),              # fewer failures
+    (0.03, 60, ['', 'match_rms', '', ''], False),    # a good chip is lost
+])
+def test_better_solution_without_a_chip(rms, n, reasons, better):
+    from LBCgo.lbcregister import _better_solution
+    old = _chip_table([60] * 4, [0.05] * 3 + [0.3], ['', '', '', 'match_rms'])
+    new = _chip_table([n] * 4, [rms] * 4, reasons)
+    assert _better_solution(old, new, [False, False, False, True]) is better
+
+
+def _recovery_run(tmp_path, misplaced, not_found=(), sparse=(), **kw):
+    """go_scamp_joint on four chips with a simulated SCAMP.
+
+    `misplaced(started, rejected)` gives the chips SCAMP puts 20" off, from
+    the chips with a starting header and those with rejected detections.
+    The position search finds nothing for the chips `not_found` and raises
+    for them if they are negative; those in `sparse` have only 15 stars.
+    Returns the QA table, the chip files and the number of SCAMP calls."""
+    from LBCgo.lbcregister import go_scamp_joint, read_head_sections
+    from astropy.coordinates import SkyCoord
+    files, skies = [], []
+    for c in (1, 2, 3, 4):
+        f, sky = _qa_chip(tmp_path, f'lbcr.20160209.113734_{c}.fits',
+                          225.0 + 0.04 * c, 48.6, seed=c,
+                          nstar=15 if c in sparse else 40)
+        fits.setval(f, 'MJD-OBS', value=57427.0, ext=0)
+        files.append(f); skies.append(sky)
+    good = [Path(f.replace('.fits', '.head')).read_text() for f in files]
+    ref = _refcat_from(SkyCoord(np.concatenate([s.ra.deg for s in skies]),
+                                np.concatenate([s.dec.deg for s in skies]),
+                                unit='deg'), tmp_path / 'ref.ldac')
+    base = tmp_path / 'lbcr.20160209.113734_exp'
+    state = {}
+
+    def fake_scamp(cmd, **kwargs):
+        suffix = _opt(cmd, '-AHEADER_SUFFIX')
+        if suffix != '.head':           # first iteration
+            start = Path(str(base) + suffix)
+            started = {c for c, h in enumerate(
+                read_head_sections(start), start=1) if len(h)} \
+                if start.exists() else set()
+            with fits.open(str(base) + '.cat') as hdul:
+                rejected = {c for c in (1, 2, 3, 4)
+                            if np.all(hdul[2 * c].data['FLAGS'] & 0x80)}
+            state['off'] = misplaced(started, rejected)
+        text = ''
+        for c, head in enumerate(good, start=1):
+            h = fits.Header.fromstring(head, sep='\n')
+            h['CRVAL2'] += 20 / 3600 * (c in state['off'])
+            text += h.tostring(sep='\n', endcard=True, padding=False) + '\n'
+        Path(str(base) + '.head').write_text(text)
+        (tmp_path / 'scamp.xml').write_text(str(sorted(state['off'])))
+        return make_mock_process()
+
+    def fake_qa(xmlfile, groups, max_ref_rms=0.2, **kwargs):
+        reason = 'ref_rms' if Path(xmlfile).read_text() != '[]' else ''
+        t = Table({'exposure': [base.name[:-4]] * 4, 'chip': [1, 2, 3, 4],
+                   'bad': [bool(reason)] * 4, 'reason': [reason] * 4})
+        t.meta['max_ref_rms'] = max_ref_rms
+        return t
+
+    from LBCgo.lbcregister import align_chip_to_reference
+
+    def search(chip, refcat):
+        c = int(chip[-6])
+        if -c in not_found:
+            raise MemoryError('too many pairs')
+        if c in not_found:
+            return None, dict(n_peak=0, background=0., n_fit=0)
+        return align_chip_to_reference(chip, refcat)
+
+    with patch('shutil.which', return_value='/usr/bin/scamp'), \
+         patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.align_chip_to_reference', search), \
+         patch('LBCgo.lbcregister.scamp_qa_table', side_effect=fake_qa):
+        before = [Path(f.replace('.fits', '.cat')).read_bytes() for f in files]
+        qa = go_scamp_joint(files, num_iterations=2, verbose=False,
+                            refcat_file=ref, **kw)
+        assert before == [Path(f.replace('.fits', '.cat')).read_bytes()
+                          for f in files]
+    assert not list(tmp_path.glob('*.start'))
+    with fits.open(str(base) + '.cat') as hdul:     # detections put back
+        assert all(np.all(hdul[2 * c].data['FLAGS'] == 0)
+                   for c in (1, 2, 3, 4))
+    return qa, files, mp.call_count
+
+
+def test_recovery_not_run_when_all_chips_pass(tmp_path):
+    qa, _, calls = _recovery_run(tmp_path, lambda started, rejected: set())
+    assert calls == 2 and not np.any(qa['bad'])
+    assert list(qa['recovery']) == [''] * 4
+
+
+def test_recovery_realigns_misplaced_chip(tmp_path):
+    qa, _, calls = _recovery_run(
+        tmp_path, lambda started, rejected: set() if 4 in started else {4})
+    assert calls == 4 and not np.any(qa['bad'])
+    assert list(qa['recovery']) == ['', '', '', 'realigned']
+    assert np.all(qa['match_rms'] < 0.01)
+
+
+@pytest.mark.parametrize('chip4', [4, -4])
+def test_recovery_of_others_when_one_chip_is_not_found(tmp_path, chip4):
+    """Chip 4 is not found (or its search fails) and pulls chip 3 off again
+    as long as its detections are used: chip 3 is realigned, and only chip 4
+    is left out."""
+    from LBCgo.exceptions import LBCgoWarning
+
+    def run():
+        return _recovery_run(
+            tmp_path, lambda started, rejected:
+            {4} if 3 in started and 4 in rejected else {3, 4},
+            not_found=(chip4,))
+    if chip4 < 0:
+        with pytest.warns(LBCgoWarning, match='Position search failed for '
+                          r'lbcr.*_4\.fits: MemoryError'):
+            qa, _, calls = run()
+    else:
+        qa, _, calls = run()
+    assert calls == 6
+    assert list(qa['bad']) == [False, False, False, True]
+    assert list(qa['recovery']) == ['', '', 'realigned', 'left_out']
+
+
+def test_recovery_of_others_when_scamp_loses_the_weakest(tmp_path):
+    """Chips 3 and 4 are both found, but SCAMP loses chip 4, which has the
+    fewest stars, again, and chip 3 with it. Only chip 4 is left out."""
+    qa, _, calls = _recovery_run(
+        tmp_path, lambda started, rejected:
+        {4} if started == {3} and rejected == {4} else {3, 4}, sparse=(4,))
+    assert calls == 6
+    assert list(qa['bad']) == [False, False, False, True]
+    assert list(qa['recovery']) == ['', '', 'realigned', 'left_out']
+
+
+def test_recovery_does_not_leave_out_sparse_chip(tmp_path):
+    """A chip with few stars but a good match keeps its solution (it is
+    still flagged), although without it the solution would be accepted by
+    the other chips."""
+    qa, _, calls = _recovery_run(
+        tmp_path, lambda started, rejected: {4} if rejected else set(),
+        sparse=(4,))
+    assert calls == 4           # one new start, nothing left out
+    assert list(qa['reason']) == ['', '', '', 'few_matches']
+    assert list(qa['recovery']) == [''] * 4
+    assert qa['n_match'][3] == 15 and qa['match_rms'][3] < 0.01
+
+
+def test_recovery_keeps_solution_if_leaving_out_gains_nothing(tmp_path):
+    qa, _, calls = _recovery_run(tmp_path, lambda started, rejected: {4})
+    assert calls == 6
+    assert list(qa['bad']) == [False, False, False, True]
+    assert list(qa['recovery']) == [''] * 4
+
+
+def test_recovery_keeps_first_solution_if_not_better(tmp_path):
+    """New solutions that lose other chips are thrown away: .head files and
+    QA are those of the first solution, and good chips still pass."""
+    from LBCgo.lbcregister import wcs_from_head
+    qa, files, calls = _recovery_run(
+        tmp_path, lambda started, rejected:
+        {1, 2, 4} if started or rejected else {4})
+    assert calls == 6
+    assert list(qa['bad']) == [False, False, False, True]
+    assert list(qa['waived']) == ['ref_rms'] * 3 + ['']
+    assert list(qa['recovery']) == [''] * 4
+    off = [wcs_from_head(f).wcs.crval[1] - 48.6 for f in files]
+    assert np.allclose(off, [0, 0, 0, 20 / 3600], atol=1e-8)
+
+
+def test_recovery_can_be_switched_off(tmp_path):
+    qa, _, calls = _recovery_run(tmp_path, lambda started, rejected: {4},
+                                 recover_chips=False)
+    assert calls == 2
+    assert list(qa['bad']) == [False, False, False, True]
 
 
 # ---------------------------------------------------------------------------

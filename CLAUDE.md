@@ -86,7 +86,7 @@ Not part of the installed package. One subdirectory per calibration product *ver
 - Unmatched flat fields: science frames in a filter without (usable) flats are skipped with a warning; a user-supplied master flat is not supported yet
 - Partial (windowed) readouts not labelled SkyFlatTest are skipped with a warning (`lbcproc.partial_readouts`)
 - FIXPIX implementation is pending
-- Astrometric QA (`astrometry_qa.ecsv`) leaves flagged chips out of mosaics (`keep_bad_chips=True` keeps them); its thresholds are still to be tuned on more fields
+- Astrometric QA (`astrometry_qa.ecsv`) leaves flagged chips out of mosaics (`keep_bad_chips=True` keeps them). Chips misplaced by SCAMP are first placed by `align_chip_to_reference` and solved again (`recover_chips` in `go_scamp_joint`; columns `recovery`, `waived`). Its thresholds are still to be tuned on more fields
 - Background subtraction and astrometric fits with extended objects (e.g., large galaxies).
 
 ## External Subprocess Calls
