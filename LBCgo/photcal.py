@@ -80,6 +80,11 @@ MIN_STARS = 10            # fewer: no zero point
 MIN_STARS_COLOR = 30      # fewer: color term not fitted, result provisional
 MIN_COLOR_RANGE = 0.5     # [mag] 5-95% color range needed to fit the term
 MIN_STARS_SURFACE = 100   # needed to measure the illumination pattern
+# Error of a color term that is neither fitted nor given with an error: LBC
+# color terms measured so far lie between -0.17 and +0.09
+DEFAULT_E_COLOR_TERM = 0.1
+MAX_E_REFERENCE = 0.05    # [mag] reference stars with larger errors, in the
+                          # band or either band of the color, are not used
 # Error [mag] for position-dependent structure when it can't be measured:
 # the rms of the pattern in uncorrected mosaics (NGC 891) is 0.011-0.017
 DEFAULT_STRUCTURE = 0.015
@@ -135,13 +140,15 @@ def band_info(filter_name, system=None):
 # Photometry
 # ---------------------------------------------------------------------------
 
-def _core_flags(weight, x, y, half, frac=0.7, block=16):
+def _core_flags(weight, x, y, half, frac=0.6, block=16):
     """2 where the weight is zero within `half` pixels of (x, y) (0-based), 1
     where it is below `frac` of the local level, else 0.
 
     LBCgo gives saturated input pixels zero weight, so a star saturated in
     every exposure has a hole in its core in the mosaic, which SATURATE does
-    not reveal; one saturated in some exposures has a low-weight core.
+    not reveal; one saturated in some exposures has a low-weight core. `frac`
+    is below 2/3, so that a bad pixel in one of three exposures doesn't cost
+    the star.
     """
     ny, nx = weight.shape
     nyb, nxb = ny // block, nx // block
@@ -277,6 +284,10 @@ def match_reference(ref, cat, radius=0.6):
     """
     ra, dec = _floats(ref['ra']), _floats(ref['dec'])
     mjd = cat.meta.get('MJD-OBS')
+    if 'pmra' in ref.colnames and mjd is None:
+        warnings.warn(f'{cat.meta.get("MOSAIC", "mosaic")}: no MJD-OBS; proper '
+                      'motions of the reference stars are not applied',
+                      LBCgoWarning)
     if 'pmra' in ref.colnames and mjd is not None:
         if 'EPOCH' not in ref.meta:
             raise ValueError("reference stars have proper motions but no "
@@ -335,7 +346,7 @@ def aperture_correction(cat, stars, aperture):
 # ---------------------------------------------------------------------------
 
 def fit_zeropoint(dm, color, err, color0=0.0, color_term=None, clip=3.0,
-                  nboot=300, seed=0):
+                  nboot=300, seed=0, e_color=0.0, cov=0.0):
     """Clipped weighted fit of dm = ZP + c (color - color0).
 
     Parameters
@@ -350,6 +361,12 @@ def fit_zeropoint(dm, color, err, color0=0.0, color_term=None, clip=3.0,
         Fix c to this value. None: fit it.
     clip : float, optional
         Clip at this many robust standard deviations. Default: 3
+    e_color, cov : array or float, optional
+        Error of `color`, and its covariance with `dm`. The band calibrated
+        is usually also in the color, so its catalog error moves both, which
+        would bias c toward +1 or -1. Their expected contribution is taken
+        out of the sums of the fit (BCES; Akritas & Bershady 1996, ApJ 470,
+        706), which needs no model of the intrinsic scatter.
 
     Returns
     -------
@@ -366,8 +383,22 @@ def fit_zeropoint(dm, color, err, color0=0.0, color_term=None, clip=3.0,
     y = dm - color_term * x if fixed else dm
     finite = np.isfinite(dm) & np.isfinite(x) & np.isfinite(w)
 
+    var_x = np.broadcast_to(np.square(e_color), x.shape)
+    cov = np.broadcast_to(cov, x.shape)
+
     def solve(i):
-        return np.linalg.lstsq(A[i] * w[i, None], y[i] * w[i], rcond=None)[0]
+        W = w[i]**2
+        if fixed:
+            return np.array([np.average(y[i], weights=W)])
+        xm, ym = np.average(x[i], weights=W), np.average(y[i], weights=W)
+        sxx = np.average((x[i] - xm)**2, weights=W)
+        sxy = np.average((x[i] - xm) * (y[i] - ym), weights=W)
+        # Floor: if the spread in color is all noise, c is undetermined, which
+        # must give a large bootstrap error, not a division by zero
+        true_sxx = max(sxx - np.average(var_x[i], weights=W), 0.05 * sxx,
+                       1e-12)
+        c = (sxy - np.average(cov[i], weights=W)) / true_sxx
+        return np.array([ym - c * xm, c])
 
     if finite.sum() < 3:
         raise ValueError('too few stars for a zero point')
@@ -417,7 +448,7 @@ def fit_illumination(resid, x, y, clip=3.0):
 
 
 def measure_zeropoint(mosaic, reference, system=None, color_term=None,
-                      e_color_term=0.0, catalog=None):
+                      e_color_term=None, catalog=None):
     """Zero point of a mosaic from reference stars.
 
     Parameters
@@ -434,7 +465,8 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
     color_term, e_color_term : float, optional
         Color term to use when it can't be fitted, i.e. with fewer than
         `MIN_STARS_COLOR` stars or a color range below `MIN_COLOR_RANGE`.
-        None: 0, and the zero point is marked provisional.
+        None: 0, and the zero point is marked provisional. Without an error,
+        `DEFAULT_E_COLOR_TERM` is assumed.
     catalog : Table or None, optional
         `mosaic_photometry` of the mosaic, if already made.
 
@@ -442,7 +474,7 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
     -------
     dict or None
         The `band_info`; ``zp``, ``e_zp`` (total: fit, aperture correction,
-        fixed color term, and structure across the field), ``e_zp_stat``
+        color term if not fitted, and structure across the field), ``e_zp_stat``
         (bootstrap only), ``c``, ``e_c``, ``rms``, ``n``; ``ab_offset`` and
         ``zp_ab``; ``provisional``; ``apcor`` (`aperture_correction`),
         ``aperture`` [arcsec] and ``fwhm`` [arcsec]; ``illumination``
@@ -453,15 +485,30 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
     name = cat.meta['MOSAIC']
     info = band_info(cat.meta['FILTER'], system)
     band, (c1, c2), color0 = info['band'], info['color'], info['color0']
+    missing = [b for b in dict.fromkeys((band, c1, c2))
+               if b not in reference.colnames]
+    if missing:
+        raise ValueError(f'{name}: the reference stars have no column '
+                         f'{", ".join(missing)}; {info["filter"]} in the '
+                         f'{info["system"]} system needs {band} and the color '
+                         f'{c1}-{c2}')
+    if color_term is not None and e_color_term is None:
+        warnings.warn(f'{name}: color_term given without e_color_term; '
+                      f'{DEFAULT_E_COLOR_TERM} is assumed if it is used',
+                      LBCgoWarning)
+    if color_term is None or e_color_term is None:
+        e_color_term = DEFAULT_E_COLOR_TERM
 
     ri, ci = match_reference(reference, cat)
     R, C = reference[ri], cat[ci]
     mag = _floats(R[band])
     color = _floats(R[c1]) - _floats(R[c2])
-    e_mag = (_floats(R[f'e_{band}']) if f'e_{band}' in R.colnames
-             else np.zeros(len(R)))
+    e_mag, e_c1, e_c2 = (
+        _floats(R[f'e_{b}']) if f'e_{b}' in R.colnames else np.zeros(len(R))
+        for b in (band, c1, c2))
     use = (good_stars(C, allow_blend=True) & np.isfinite(mag) &
-           np.isfinite(color) & (e_mag < 0.05))
+           np.isfinite(color) & (e_mag < MAX_E_REFERENCE) &
+           (e_c1 < MAX_E_REFERENCE) & (e_c2 < MAX_E_REFERENCE))
 
     def too_few(n):
         warnings.warn(f'{name}: only {n} usable reference star(s) '
@@ -486,7 +533,12 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
     lo, hi = np.percentile(color, [5, 95])
     free = use.sum() >= MIN_STARS_COLOR and hi - lo >= MIN_COLOR_RANGE
     fixed = None if free else (color_term or 0.0)
-    fit = fit_zeropoint(dm, color, err, color0, fixed)
+    # Catalog errors of the color, and their covariance with dm, as the band
+    # calibrated is usually also in the color. Assumes independent bands.
+    e_color = np.hypot(e_c1, e_c2)[use]
+    cov = ((int(band == c1) - int(band == c2)) * e_mag**2)[use]
+    fit = fit_zeropoint(dm, color, err, color0, fixed, e_color=e_color,
+                        cov=cov)
     if fit['n'] < MIN_STARS:
         return too_few(fit['n'])
     keep = fit['keep']
@@ -525,8 +577,15 @@ def write_photometry(mosaic, result):
     """Write a `measure_zeropoint` result into the header of a mosaic.
 
     Replaces the keywords of an earlier calibration; the pixels are not
-    changed.
+    changed. If `result` is None (no zero point), nothing is written, with a
+    warning that says whether an earlier zero point remains.
     """
+    if result is None:
+        old = fits.getheader(mosaic).get('PHOTZP')
+        warnings.warn(f'{Path(mosaic).name}: no zero point to write; ' + (
+            'the header has none' if old is None else
+            f'the earlier PHOTZP = {old} stays in the header'), LBCgoWarning)
+        return
     r = result
     cards = [
         ('PHOTZP', round(r['zp'], 4), 'm=-2.5log(F)+ZP+CTRM*(col-COL0)'),

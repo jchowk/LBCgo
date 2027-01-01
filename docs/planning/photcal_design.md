@@ -132,7 +132,11 @@ installed.
 **Color term:** fitted if there are ≥ 30 stars spanning ≥ 0.5 mag in color
 (to be tuned). Otherwise fixed to a value per filter from a small table in
 `conf/`, with provenance under `calibration/`. If that has no entry either, it
-is set to 0 and the result marked provisional.
+is set to 0 ± 0.1 and the result marked provisional.
+The catalog errors of the color, and their covariance with the band being
+calibrated, are taken out of the fit (BCES, Akritas & Bershady 1996). Without
+that, they pull the term toward +1 if the band comes first in the color and −1
+if second. Stars with an error ≥ 0.05 mag in any of the bands are not used.
 
 **`PHOTZPER`:** the statistical error, the spread between references and the
 spatial structure, in quadrature. The bootstrap error alone (0.001–0.002 mag)
@@ -140,7 +144,7 @@ is far too optimistic.
 
 **Failure:** calibration never stops a reduction or removes a mosaic. No
 network, no catalog or fewer than 10 usable stars gives an `LBCgoWarning` and
-no `PHOTZP`. Between 10 and 30 stars, or a U band without SDSS, sets
+no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 stars, or a U band without SDSS, sets
 `PHOTPROV = T`.
 
 ## 5. Traps found in the prototypes
