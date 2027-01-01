@@ -18,6 +18,7 @@ extraction, and optional astrometric registration via the Astromatic suite
 
    installation
    quickstart
+   photometry
 
 .. toctree::
    :maxdepth: 2
