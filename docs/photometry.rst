@@ -71,9 +71,9 @@ only read. For *g* it prints:
     J1717+2814.lbcb.g.mos.fits: g zero point 28.155 +- 0.010 (SDSS), 28.155 (AB)
         catalog     adopted  n     zp   e_zp_stat   c     e_c    rms   provisional
     --------------- ------- --- ------- --------- ------ ------ ------ -----------
-      Gaia DR4 GSPC    True 370 28.1549    0.0010 0.0655 0.0046 0.0211       False
-    Pan-STARRS1 DR2   False 567 28.1679    0.0007 0.0778 0.0027 0.0174       False
-          SDSS DR17   False 573 28.1603    0.0009 0.0638 0.0038 0.0227       False
+      Gaia DR4 GSPC    True 382 28.1551    0.0009 0.0632 0.0044 0.0208       False
+    Pan-STARRS1 DR2   False 582 28.1682    0.0007 0.0764 0.0027 0.0172       False
+          SDSS DR17   False 588 28.1609    0.0010 0.0598 0.0036 0.0228       False
 
 The first catalog in the list with a sound fit is adopted: Gaia synthetic
 photometry (GSPC), then Pan-STARRS1, then SDSS. For *u*, SDSS comes first.
@@ -115,10 +115,10 @@ Agreement of the catalogs
 
 .. code-block:: text
 
-    g: ZP 28.155 +- 0.010, color term +0.065 +- 0.005, 370 stars, rms 0.021, provisional: False
+    g: ZP 28.155 +- 0.010, color term +0.063 +- 0.004, 382 stars, rms 0.021, provisional: False
        catalogs differ by 0.010, pattern across the field 0.002
-    r: ZP 27.905 +- 0.006, color term +0.020 +- 0.004, 257 stars, rms 0.014, provisional: False
-       catalogs differ by 0.006, pattern across the field 0.002
+    r: ZP 27.904 +- 0.006, color term +0.022 +- 0.004, 268 stars, rms 0.015, provisional: False
+       catalogs differ by 0.006, pattern across the field 0.001
 
 The stars of the fit are in ``results[band]['stars']``. Plot their residuals
 against color and magnitude::
@@ -358,16 +358,16 @@ chain: aperture correction, color terms and zero points. ::
 
 .. code-block:: text
 
-    g 17-19: LBC - SDSS -0.003, scatter 0.019, 100 stars
-    g 19-20: LBC - SDSS -0.007, scatter 0.025, 93 stars
-    g 20-21: LBC - SDSS -0.007, scatter 0.029, 107 stars
-    r 17-19: LBC - SDSS -0.006, scatter 0.018, 154 stars
-    r 19-20: LBC - SDSS -0.010, scatter 0.020, 114 stars
-    r 20-21: LBC - SDSS -0.020, scatter 0.042, 127 stars
+    g 17-19: LBC - SDSS -0.003, scatter 0.021, 111 stars
+    g 19-20: LBC - SDSS -0.006, scatter 0.026, 98 stars
+    g 20-21: LBC - SDSS -0.007, scatter 0.029, 108 stars
+    r 17-19: LBC - SDSS -0.007, scatter 0.017, 168 stars
+    r 19-20: LBC - SDSS -0.012, scatter 0.022, 116 stars
+    r 20-21: LBC - SDSS -0.019, scatter 0.041, 127 stars
 
 The offsets of the bright stars should be comparable to ``PHOTZPER``, as here.
 Before blaming the mosaic for a trend with magnitude, compare with a second
-catalog: the −0.020 of the faintest *r* stars is not seen against
+catalog: the −0.019 of the faintest *r* stars is not seen against
 ``references['PS1']`` (−0.006). SDSS errors there are about 0.03 mag, against
 0.004 for the noise of the mosaic.
 
@@ -422,7 +422,7 @@ default. For Johnson *U*, use ``calibrate_mosaic(mosaic, system='JKC')``. The
 Sloan filters have the SDSS system only, the Bessel filters (but *U*) JKC only.
 
 **Few stars.** If the color term can't be fitted, give one measured on another
-field with the same filter: ``calibrate_mosaic(mosaic, color_term=0.065,
+field with the same filter: ``calibrate_mosaic(mosaic, color_term=0.063,
 e_color_term=0.005)``.
 
 **Your own reference stars.** :func:`~LBCgo.photcal.measure_zeropoint` takes
@@ -436,9 +436,10 @@ If something goes wrong
     catalogs are used, except in the Bessel filters, which need Gaia. Try again
     later.
 "no zero point"
-    Fewer than 10 usable stars. In deep exposures, most catalog stars are
-    saturated; calibrate a mosaic of short exposures and tie the deep one to it
-    with stars in common.
+    Fewer than 10 usable stars. ``write_photometry`` then writes nothing, and
+    an earlier zero point stays in the header. In deep exposures, most catalog
+    stars are saturated; calibrate a mosaic of short exposures and tie the deep
+    one to it with stars in common.
 The catalogs disagree by more than about 0.03 mag
     Plot the residuals for each catalog, and check that the mosaic has the
     ``FILTER`` you think it has.
