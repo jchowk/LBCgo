@@ -13,7 +13,18 @@ You need
 - SExtractor;
 - a network connection, the first time a field is calibrated.
 
-The pipeline does not calibrate mosaics by itself yet.
+If you only want zero points in the headers, one call does it for all mosaics
+of a target::
+
+    from LBCgo import go_photcal
+
+    go_photcal('J1717+2814/')
+
+as does ``photcal=True`` in :func:`~LBCgo.lbcproc.lbcgo`, for new reductions.
+For each mosaic it also writes the fits (``.mos.photcal.ecsv``) and a figure of
+the residuals (``.mos.photcal.pdf``). Look at them as described under
+`Is the zero point good?`_. The steps below do the same by hand, and then use
+the result.
 
 The zero point
 --------------
@@ -423,7 +434,8 @@ Sloan filters have the SDSS system only, the Bessel filters (but *U*) JKC only.
 
 **Few stars.** If the color term can't be fitted, give one measured on another
 field with the same filter: ``calibrate_mosaic(mosaic, color_term=0.063,
-e_color_term=0.005)``.
+e_color_term=0.005)``, or ``go_photcal(mosaics, color_terms={'g-SLOAN': (0.063,
+0.005)})``.
 
 **Your own reference stars.** :func:`~LBCgo.photcal.measure_zeropoint` takes
 any table with ``ra``, ``dec`` and a column per band, e.g. ``g`` and ``r``.

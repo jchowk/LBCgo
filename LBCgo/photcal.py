@@ -11,8 +11,8 @@ and its SCAMP flux scale, so every mosaic needs its own.
 `calibrate_mosaic` queries the reference catalogs (`LBCgo.photref`), fits
 each, and adopts one; `write_photometry` puts the result in the header.
 `measure_zeropoint` is the fit to one table of reference stars, which may be
-your own. The pipeline does not call this module yet: see
-``docs/planning/photcal_design.md``.
+your own. `go_photcal` does all this for a list of mosaics; it is what
+``lbcgo(photcal=True)`` and ``go_register(photcal=True)`` run.
 
 Magnitude systems: the zero point (``PHOTZP``) is in the system of the
 reference magnitudes, SDSS or Johnson-Kron-Cousins (JKC, Vega-based). The AB
@@ -40,11 +40,12 @@ from scipy import ndimage
 
 from .exceptions import LBCgoWarning
 from . import photref
-from .refcat import MAS_TO_DEG
+from .refcat import CACHE_MAX_GROWTH, MAS_TO_DEG, enclosing_cone
 
 __all__ = ['band_info', 'mosaic_photometry', 'good_stars', 'match_reference',
            'aperture_correction', 'fit_zeropoint', 'fit_illumination',
-           'measure_zeropoint', 'calibrate_mosaic', 'write_photometry']
+           'measure_zeropoint', 'calibrate_mosaic', 'write_photometry',
+           'go_photcal']
 
 # Aperture diameters [arcsec] of the curve of growth; the last is the
 # aperture that zero points refer to.
@@ -95,6 +96,10 @@ DEFAULT_STRUCTURE = 0.015
 # GSPC, PS1 and SDSS differ by ~0.01 in g, r, i and ~0.03 in u (J1717+2814)
 DEFAULT_REFERENCE = {'u': 0.03, 'U': 0.03}
 DEFAULT_REFERENCE_OTHER = 0.01
+
+# `go_photcal` queries this much beyond the mosaics, so that one more band of
+# the target, slightly offset, finds its stars in the cache
+QUERY_MARGIN = 2 * u.arcmin
 
 _SEX_PARAMS = ['NUMBER', 'ALPHA_J2000', 'DELTA_J2000', 'XWIN_IMAGE',
                'YWIN_IMAGE', 'FLUX_APER({0})', 'FLUXERR_APER({0})',
@@ -709,3 +714,229 @@ def write_photometry(mosaic, result):
         header = hdul[0].header
         for key, value, comment in cards:
             header[key] = (value, comment)
+
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+
+def _group_by_field(mosaics, cache_dir):
+    """Group mosaics that can share one catalog query.
+
+    `mosaics` maps path to magnitude system. Returns a list of dicts:
+    ``cache_dir``, ``center`` and ``radius`` of a cone holding all, and
+    ``mosaics``, a list of (path, system).
+    """
+    groups = []
+    for mosaic, system in mosaics.items():
+        center, radius = photref.mosaic_footprint(mosaic)
+        cache = mosaic.parent if cache_dir is None else Path(cache_dir)
+        for group in groups:
+            c, r = enclosing_cone(group['center'], group['radius'],
+                                  center, radius)
+            if group['cache_dir'] == cache and \
+                    r <= CACHE_MAX_GROWTH * max(group['radius'], radius):
+                group.update(center=c, radius=r)
+                group['mosaics'].append((mosaic, system))
+                break
+        else:
+            groups.append(dict(cache_dir=cache, center=center, radius=radius,
+                               mosaics=[(mosaic, system)]))
+    return groups
+
+
+def _sidecar(mosaic, suffix):
+    return Path(os.path.splitext(str(mosaic))[0] + suffix)
+
+
+def _write_table(mosaic, result):
+    """Write ``<mosaic>.photcal.ecsv``: a row per reference catalog, with the
+    adopted zero point in the meta data."""
+    table = result['references'].copy()
+    apcor, pattern = result['apcor'], result['illumination']
+    table.meta.update(
+        mosaic=Path(mosaic).name, filter=result['filter'],
+        system=SYSTEM_NAMES[result['system']], band=result['band'],
+        color='-'.join(result['color']), color0=result['color0'],
+        zp=round(result['zp'], 4), e_zp=round(result['e_zp'], 4),
+        zp_ab=round(result['zp_ab'], 4), c=round(result['c'], 4),
+        e_c=round(result['e_c'], 4), provisional=bool(result['provisional']),
+        e_reference=round(result['e_reference'], 4),
+        pattern_rms=None if pattern is None else round(pattern['rms'], 4),
+        fwhm=round(result['fwhm'], 3), aperture=result['aperture'],
+        apcor=round(apcor['value'], 4), e_apcor=round(apcor['error'], 4),
+        aperture_total=float(APERTURE_TOTAL))
+    path = _sidecar(mosaic, '.photcal.ecsv')
+    table.write(path, overwrite=True)
+    return path
+
+
+def _plot_result(mosaic, result):
+    """Write ``<mosaic>.photcal.pdf``: residuals of the stars against color,
+    magnitude and field position, and the curve of growth."""
+    import matplotlib
+    from matplotlib.figure import Figure
+
+    stars = result['stars']
+    used = np.asarray(stars['used'])
+    limit = max(0.1, 5 * result['rms'])
+    with matplotlib.rc_context({
+            'xtick.direction': 'in', 'ytick.direction': 'in',
+            'xtick.top': True, 'ytick.right': True, 'pdf.fonttype': 42,
+            'xtick.minor.visible': True, 'ytick.minor.visible': True}):
+        fig = Figure(figsize=(9, 7.5), layout='constrained')
+        axes = fig.subplots(2, 2)
+        for ax, column, label in (
+                (axes[0, 0], 'color', f"{'-'.join(result['color'])} [mag]"),
+                (axes[0, 1], 'mag', f"{result['band']} [mag]")):
+            ax.plot(stars[column][~used], stars['resid'][~used], 'x',
+                    color='0.55', ms=5, label='clipped')
+            ax.plot(stars[column][used], stars['resid'][used], 'o',
+                    color='#257de0', ms=4, alpha=0.6, mew=0, label='used')
+            ax.axhline(0, color='0.3', lw=1)
+            ax.set_ylim(-limit, limit)
+            ax.set_xlabel(label)
+            ax.set_ylabel('catalog - LBC [mag]')
+        axes[0, 0].legend(fontsize=8)
+
+        ax = axes[1, 0]
+        span = max(0.03, 2 * result['rms'])
+        points = ax.scatter(stars['x'][used], stars['y'][used], s=16,
+                            c=stars['resid'][used], cmap='RdBu_r',
+                            vmin=-span, vmax=span, edgecolors='0.5',
+                            linewidths=0.3)
+        ax.set_aspect('equal')
+        ax.set_xlabel('x [arcmin from center]')
+        ax.set_ylabel('y [arcmin from center]')
+        fig.colorbar(points, ax=ax, label='catalog - LBC [mag]')
+
+        ax = axes[1, 1]
+        ax.plot(APERTURES, result['apcor']['growth'], 'o-', color='#257de0',
+                ms=4, lw=1.5)
+        ax.axvline(result['aperture'], color='0.5', lw=1, ls='--')
+        ax.annotate(f"used: {result['aperture']:g}\"", (result['aperture'], 0),
+                    xytext=(4, 0.1), textcoords=('offset points',
+                                                 'axes fraction'), fontsize=9)
+        ax.set_xlabel('aperture diameter [arcsec]')
+        ax.set_ylabel(f'correction to {APERTURE_TOTAL:g}" [mag]')
+
+        fig.suptitle(
+            f"{Path(mosaic).name}: {result['band']} "
+            f"({SYSTEM_NAMES[result['system']]}) ZP {result['zp']:.3f} ± "
+            f"{result['e_zp']:.3f}, color term {result['c']:+.3f} ± "
+            f"{result['e_c']:.3f}\n{result['n']} stars of "
+            f"{result['reference']}, rms {result['rms']:.3f}"
+            + (', PROVISIONAL' if result['provisional'] else ''), fontsize=11)
+        path = _sidecar(mosaic, '.photcal.pdf')
+        # Opaque whatever the user's rcParams: unreadable in dark viewers
+        fig.savefig(path, transparent=False)
+    return path
+
+
+def go_photcal(mosaics, system=None, color_terms=None, write=True,
+               cache_dir=None, verbose=True):
+    """Calibrate mosaics and write their zero points to the headers.
+
+    Runs `calibrate_mosaic` on each, with one query of the reference catalogs
+    per field. A mosaic that can't be calibrated (no catalog, too few stars,
+    no standard band for its filter) gives an `LBCgoWarning` and is left as
+    it was; the others go on.
+
+    Parameters
+    ----------
+    mosaics : str, Path, or list of them
+        Mosaics written by `go_swarp`, or directories, which stand for all
+        their ``*.mos.fits``.
+    system : {'SDSS', 'JKC'} or None, optional
+        Magnitude system for the filters that offer a choice (SDT_Uspec and
+        U-BESSEL); the others keep their own. Default: see `band_info`.
+    color_terms : dict or None, optional
+        ``{filter: (color term, error)}``, e.g. ``{'g-SLOAN': (0.063,
+        0.005)}``: used where the color term can't be fitted (see
+        `measure_zeropoint`).
+    write : bool, optional
+        Write the ``PHOT*`` keywords (`write_photometry`; pixels are not
+        changed) and, next to the mosaic, ``<mosaic>.photcal.ecsv`` (a row
+        per reference catalog) and ``<mosaic>.photcal.pdf`` (residuals and
+        curve of growth; needs matplotlib). False: only the catalog cache is
+        written. Default: True
+    cache_dir : str or Path or None, optional
+        Where to keep the catalogs. Default: the directory of each mosaic.
+    verbose : bool, optional
+
+    Returns
+    -------
+    dict
+        The `calibrate_mosaic` result, or None, by path of the mosaic (str).
+    """
+    if system not in (None, 'SDSS', 'JKC'):
+        raise ValueError(f"system must be 'SDSS' or 'JKC', not {system!r}")
+    if isinstance(mosaics, (str, Path)):
+        mosaics = [mosaics]
+    paths = []
+    for path in map(Path, mosaics):
+        found = sorted(path.glob('*.mos.fits')) if path.is_dir() else [path]
+        if not found:
+            warnings.warn(f'{path}: no mosaics (*.mos.fits)', LBCgoWarning)
+        paths += found
+    paths = list(dict.fromkeys(paths))
+    results = {str(p): None for p in paths}
+
+    def failed(path, err):
+        warnings.warn(f'{path.name}: no zero point: {type(err).__name__}: '
+                      f'{err}', LBCgoWarning)
+
+    infos = {}
+    for path in paths:
+        try:
+            name = fits.getheader(path)['FILTER']
+            info = band_info(name)
+            if system in FILTERS[info['filter']]:
+                info = band_info(name, system)
+            photref.mosaic_footprint(path)      # fails without a WCS
+            infos[path] = info
+        except Exception as err:
+            failed(path, err)
+
+    plot = write
+    if write and infos:
+        try:
+            import matplotlib  # noqa: F401
+        except ImportError:
+            plot = False
+            warnings.warn('matplotlib is not installed; no *.photcal.pdf',
+                          LBCgoWarning)
+
+    for group in _group_by_field({p: i['system'] for p, i in infos.items()},
+                                 cache_dir):
+        references = {}
+        for path, name in group['mosaics']:
+            try:
+                if name not in references:
+                    references[name] = {}       # a failure is not repeated
+                    references[name] = photref.reference_catalogs(
+                        group['center'], group['radius'] + QUERY_MARGIN, name,
+                        cache_dir=group['cache_dir'], verbose=verbose,
+                        cache_slack=QUERY_MARGIN)
+                term = (color_terms or {}).get(infos[path]['filter'],
+                                               (None, None))
+                result = calibrate_mosaic(path, name, *term,
+                                          references=references[name],
+                                          verbose=verbose)
+                if result is not None and write:
+                    write_photometry(path, result)
+                results[str(path)] = result
+            except Exception as err:
+                failed(path, err)
+                continue
+            if result is None or not write:
+                continue
+            try:
+                _write_table(path, result)
+                if plot:
+                    _plot_result(path, result)
+            except Exception as err:
+                warnings.warn(f'{path.name}: zero point written, but not its '
+                              f'QA files: {type(err).__name__}: {err}',
+                              LBCgoWarning)
+    return results

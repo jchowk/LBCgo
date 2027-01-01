@@ -87,10 +87,12 @@ def mosaic_footprint(mosaic, margin=1 * u.arcmin):
 # Queries
 # ---------------------------------------------------------------------------
 
-def _cached(name, run, center, radius, cache_dir, verbose):
+def _cached(name, run, center, radius, cache_dir, verbose,
+            cache_slack=0 * u.deg):
     """``run(center, radius)``, kept in ``<cache_dir>/<name>.ecsv``.
 
-    The cache is used if its cone holds the one asked for. If not, a cone
+    The cache is used if its cone holds the one asked for, less `cache_slack`
+    (part of a margin already in `radius`). If not, a cone
     holding both is queried (when that isn't much larger), so that the bands
     of a target don't replace each other's cache.
     """
@@ -99,7 +101,7 @@ def _cached(name, run, center, radius, cache_dir, verbose):
     cache = Path(cache_dir) / f'{name}.ecsv'
     if cache.exists():
         old = Table.read(cache)
-        if cache_covers(old.meta, center, radius):
+        if cache_covers(old.meta, center, radius - cache_slack):
             return old
         try:
             r0 = float(old.meta['RADIUS'])
@@ -154,7 +156,8 @@ def _gaia_query(adql):
                        '; '.join(dict.fromkeys(errors)))
 
 
-def query_gspc(center, radius, release='DR4', cache_dir=None, verbose=True):
+def query_gspc(center, radius, release='DR4', cache_dir=None, verbose=True,
+               cache_slack=0 * u.deg):
     """Gaia synthetic photometry (GSPC) in SDSS and JKC bands.
 
     Magnitudes without the catalog's quality flag are NaN; ``ok`` excludes
@@ -186,7 +189,7 @@ def query_gspc(center, radius, release='DR4', cache_dir=None, verbose=True):
         return out
 
     return _cached(f'photref_gspc_{release.lower()}', run, center, radius,
-                   cache_dir, verbose)
+                   cache_dir, verbose, cache_slack)
 
 
 def _get_csv(url, params):
@@ -213,7 +216,8 @@ def _empty(bands):
     return Table({n: np.zeros(0) for n in names} | {'ok': np.zeros(0, bool)})
 
 
-def query_ps1(center, radius, cache_dir=None, verbose=True):
+def query_ps1(center, radius, cache_dir=None, verbose=True,
+              cache_slack=0 * u.deg):
     """Pan-STARRS1 DR2 mean PSF magnitudes, in the PS1 system (g, r, i, z).
 
     ``ok``: unsaturated and point-like (PSF - Kron magnitude in i between
@@ -247,10 +251,12 @@ def query_ps1(center, radius, cache_dir=None, verbose=True):
         out.meta['NAME'] = 'Pan-STARRS1 DR2'
         return out
 
-    return _cached('photref_ps1', run, center, radius, cache_dir, verbose)
+    return _cached('photref_ps1', run, center, radius, cache_dir, verbose,
+                   cache_slack)
 
 
-def query_sdss(center, radius, cache_dir=None, verbose=True):
+def query_sdss(center, radius, cache_dir=None, verbose=True,
+               cache_slack=0 * u.deg):
     """SDSS DR17 PSF magnitudes of stars (u, g, r, i, z), as published.
 
     ``ok``: ``clean`` photometry, not saturated. Empty outside SDSS.
@@ -276,7 +282,8 @@ def query_sdss(center, radius, cache_dir=None, verbose=True):
         out.meta['NAME'] = 'SDSS DR17'
         return out
 
-    return _cached('photref_sdss', run, center, radius, cache_dir, verbose)
+    return _cached('photref_sdss', run, center, radius, cache_dir, verbose,
+                   cache_slack)
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +370,7 @@ def isolated_stars(table, gaia, radius=6.0, dmag=3.0, ruwe_max=1.4):
 
 
 def reference_catalogs(center, radius, system='SDSS', cache_dir=None,
-                       verbose=True):
+                       verbose=True, cache_slack=0 * u.deg):
     """Reference stars of a field in one magnitude system.
 
     Parameters
@@ -376,6 +383,9 @@ def reference_catalogs(center, radius, system='SDSS', cache_dir=None,
         Directory for the query results (``photref_*.ecsv``, and the
         ``refcat_gaiadr3.fits`` that `go_register` also uses); None: no cache.
     verbose : bool, optional
+    cache_slack : Quantity, optional
+        Use a cached catalog if its cone holds the one asked for less this
+        much, i.e. part of a margin already in `radius`. Default: 0
 
     Returns
     -------
@@ -387,7 +397,7 @@ def reference_catalogs(center, radius, system='SDSS', cache_dir=None,
     if system not in ('SDSS', 'JKC'):
         raise ValueError(f"system must be 'SDSS' or 'JKC', not {system!r}")
     args = dict(center=center, radius=radius, cache_dir=cache_dir,
-                verbose=verbose)
+                verbose=verbose, cache_slack=cache_slack)
 
     def attempt(what, function, *a, **k):
         try:
@@ -399,7 +409,8 @@ def reference_catalogs(center, radius, system='SDSS', cache_dir=None,
 
     # Without Gaia, blends can't be recognized
     gaia = query_gaia_dr3(
-        center, radius, verbose=verbose, cache_file=None if cache_dir is None
+        center, radius, verbose=verbose, cache_slack=cache_slack,
+        cache_file=None if cache_dir is None
         else str(Path(cache_dir) / 'refcat_gaiadr3.fits'))
 
     found = {}

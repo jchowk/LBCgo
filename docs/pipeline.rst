@@ -152,6 +152,29 @@ is made. ``keep_bad_chips=True`` (in :func:`~LBCgo.lbcproc.lbcgo`,
 SCAMP run (``scamp_joint=False``) there is no QA: the QA file of an earlier
 joint run is removed and no chips are left out.
 
+Stage 7: Photometric zero points (optional)
+-------------------------------------------
+
+:func:`~LBCgo.photcal.go_photcal`
+
+Off by default; turn it on with ``photcal=True`` in
+:func:`~LBCgo.lbcproc.lbcgo` or :func:`~LBCgo.lbcregister.go_register`, or call
+``go_photcal`` on finished mosaics. It needs a network connection the first
+time a field is calibrated.
+
+Each mosaic is calibrated against stars in the field from Gaia, Pan-STARRS1 and
+SDSS. The Sloan filters and ``SDT_Uspec`` are put on the SDSS system, the Bessel
+filters on Johnson-Kron-Cousins (Vega); an AB zero point is given for all. The
+zero point, its error and the color term go into the header (``PHOT*``
+keywords; the pixels are not changed). Next to the mosaic are written
+``.mos.photcal.ecsv``, the fit to each catalog, and ``.mos.photcal.pdf``, the
+residuals. The bands of a target share one query, kept in the target directory
+(``photref_*.ecsv``).
+
+A mosaic that can't be calibrated gives a warning and stays as it was; the
+reduction goes on. Making a mosaic again removes its zero point.
+:doc:`photometry` explains how to judge a zero point and how to use it.
+
 Known limitations
 -----------------
 

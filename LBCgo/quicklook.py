@@ -8,7 +8,8 @@ directory itself, as older runs did) and writes, in the target directory:
 - ``<target>.quicklook.pdf``: per filter, the binned mosaic (top) and a map
   of the source-masked sky in 128-pixel cells in units of the per-pixel
   noise (bottom; chip steps and flat-field residuals show up here). Titles
-  give the exposure count, the seeing per exposure and the astrometry QA.
+  give the exposure count, the seeing per exposure, the astrometry QA and
+  the zero point, if the mosaic has one (`LBCgo.photcal.go_photcal`).
 - ``<target>.quicklook.ecsv``: the same numbers as a table.
 
 The figure needs matplotlib, which is not an LBCgo requirement; without it
@@ -319,6 +320,11 @@ def summarize_filter(filter_directory):
         n_sky_cells=int(finite.size),
         back_size=header.get('SWBACKSZ', -1),
         pixel_scale=scale,
+        zp=float(header.get('PHOTZP', np.nan)),
+        e_zp=float(header.get('PHOTZPER', np.nan)),
+        zp_ab=float(header.get('PHOTZPAB', np.nan)),
+        zp_system=str(header.get('PHOTSYS', '')),
+        zp_provisional=bool(header.get('PHOTPROV', False)),
     )
     return dict(row=row, seeing=seeing, display=_binned(image, weight),
                 cells=cells)
@@ -338,6 +344,10 @@ def _title(row):
     if row['n_chips']:
         lines.append(f"astrom: {row['n_chips_bad']}/{row['n_chips']} chips "
                      f"bad, rms≤{row['astrom_rms_max']:.2f}\"")
+    if np.isfinite(row['zp']):
+        lines.append(f"ZP {row['zp']:.3f} ± {row['e_zp']:.3f} "
+                     f"{row['zp_system']}"
+                     + (' (provisional)' if row['zp_provisional'] else ''))
     return '\n'.join(lines)
 
 
@@ -415,6 +425,8 @@ def make_quicklook(target_directory, output_directory=None, verbose=True):
                 'pixel_scale'):
         table[col].unit = 'arcsec'
     table['back_size'].unit = 'pix'
+    for col in ('zp', 'e_zp', 'zp_ab'):
+        table[col].unit = 'mag'
     table.meta['target'] = target
     try:
         from .lbcregister import _lbcgo_commit
@@ -438,7 +450,8 @@ def make_quicklook(target_directory, output_directory=None, verbose=True):
     if verbose:
         print(f'Quick look for {target}:')
         table['filter', 'ncombine', 'fwhm_median', 'n_chips_bad',
-              'astrom_rms_max', 'sky_cell_rms', 'sky_cell_range'].pprint(
+              'astrom_rms_max', 'sky_cell_rms', 'sky_cell_range',
+              'zp', 'e_zp', 'zp_provisional'].pprint(
                   max_width=-1)
         for path in out.values():
             print(f'  wrote {path}')

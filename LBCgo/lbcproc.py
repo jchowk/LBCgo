@@ -32,6 +32,7 @@ from ccdproc.utils.slices import slice_from_string
 import warnings
 from astropy.utils.exceptions import AstropyWarning,AstropyUserWarning
 from .exceptions import LBCgoWarning
+from .photcal import go_photcal
 from .quicklook import make_quicklook
 
 
@@ -1550,7 +1551,8 @@ def lbcgo(raw_directory='./raw/',
             verbose=True, 
             clean=True,
             quicklook=True,
-            keep_bad_chips=False):
+            keep_bad_chips=False,
+            photcal=False):
     """Process a directory of LBC (Large Binocular Camera) data through the complete reduction pipeline.
     
     This function performs comprehensive data reduction for LBT LBC
@@ -1570,6 +1572,7 @@ def lbcgo(raw_directory='./raw/',
     8. Extract individual CCD chips for astrometric processing
     9. Perform astrometric calibration using SExtractor/SCAMP (optional)
     10. Co-add registered images using SWARP (optional)
+    11. Measure the photometric zero points of the mosaics (optional)
     
     Parameters
     ----------
@@ -1617,6 +1620,12 @@ def lbcgo(raw_directory='./raw/',
         Combine chips whose astrometric solution is flagged by the QA
         (``astrometry_qa.ecsv``) instead of leaving them out of the mosaic
         with a warning (see `LBCgo.lbcregister.go_swarp`). Default: False
+    photcal : bool, optional
+        After registration, calibrate the mosaics against catalog stars in
+        the field and write the zero points to their headers (see
+        `LBCgo.photcal.go_photcal`). Needs ``do_astrometry=True`` and, for
+        the catalogs, a network connection. A mosaic that can't be
+        calibrated only gives a warning. Default: False
         
     Returns
     -------
@@ -1772,6 +1781,11 @@ def lbcgo(raw_directory='./raw/',
                         filenames=science_files(ic0).tolist())
         filter_names = icX.values('filter',unique=True)
 
+    if photcal and not do_astrometry:
+        warnings.warn('photcal=True has no effect with do_astrometry=False, '
+                      'which makes no mosaics', LBCgoWarning)
+    mosaics = []
+
     # Target directories registered in this run (realpath -> path), for
     # the quick look after the filter loop
     quicklook_targets = {}
@@ -1869,17 +1883,23 @@ def lbcgo(raw_directory='./raw/',
 
         # Register and coadd the images
         if do_astrometry:
-            go_register(fltr_dirs, 
-                        lbc_chips=lbc_chips,
-                        astrometric_catalog=astrometric_catalog,
-                        scamp_iterations=scamp_iterations,
-                        verbose=verbose,
-                        keep_bad_chips=keep_bad_chips)
+            mosaics += go_register(
+                fltr_dirs,
+                lbc_chips=lbc_chips,
+                astrometric_catalog=astrometric_catalog,
+                scamp_iterations=scamp_iterations,
+                verbose=verbose,
+                keep_bad_chips=keep_bad_chips) or []
 
             # Targets for the quick look, made once after all filters
             for tdir in tgt_dirs:
                 key = os.path.realpath(tdir)
                 quicklook_targets.setdefault(key, tdir)
+
+    # Zero points, after all filters so that the bands of a target share one
+    # catalog query, and before the quick look, which reports them
+    if photcal and mosaics:
+        go_photcal(mosaics, verbose=verbose)
 
     # Quick-look QA, once per target over all its mosaics (each call reads
     # every mosaic of the target); never let it stop a reduction

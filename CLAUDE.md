@@ -62,6 +62,7 @@ lbcproc.lbcgo(data_dir, ...)
 - `LBCgo/detector.py` — per-chip gain/read noise: table lookup (`conf/lbc_detector.ecsv`) plus the photon-transfer measurement (`measure_ptc`, `measure_gain_rdnoise_files`, `summarize_gain_rdnoise`)
 - `LBCgo/headers.py` — `HeaderCollection` (header-keyword scan of a directory, replaces `ccdproc.ImageFileCollection`; tolerates unparsable cards) and `clean_header`/`read_primary_header`
 - `LBCgo/masks.py` — pixel masks and inverse-variance weight maps, written as `<image>.mask.fits` / `<image>.weight.fits` sidecars (`.weight.fits` matches the SExtractor/SWarp `WEIGHT_SUFFIX` default). Saturation is flagged in `lbcproc.go_overscan` on raw ADU.
+- `LBCgo/photcal.py`, `LBCgo/photref.py` — zero points of mosaics from catalog stars (`go_photcal`; `photcal=True` in `lbcgo`/`go_register`, off by default) and the catalog queries; design in `docs/planning/photcal_design.md`
 - `LBCgo/conf/` — SExtractor/SCAMP/SWARP configs and `lbc_detector.ecsv`
 
 **Detector table semantics:** rows keyed by (channel, chip) with `mjd_start` (inclusive) / `mjd_end` (exclusive), NaN = open-ended; the matching row with the latest `mjd_start` wins. No matching row → fall back to the `GAIN`/`RDNOISE` image headers. `gain` is per-pixel (variance/weights); `gain_flux` is for Poisson errors of summed fluxes. `INSTRUME` is spelled inconsistently (`LBC_BLUE` vs `LBC-RED `); use `detector.lbc_channel`.

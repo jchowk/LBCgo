@@ -1,8 +1,8 @@
 # `photcal`: zero points for LBCgo mosaics (design)
 
 Status: 2026-12-31. P1 and P3–P5 approved by the PI; P2 revised after the PI's
-comment that AB is preferred (§3.1). Steps 1 and 2 (§6) are done:
-`LBCgo/photcal.py`, `LBCgo/photref.py` and their tests. Implements task D6 of
+comment that AB is preferred (§3.1). Steps 1, 2, 4 and 5 (§6) are done:
+`LBCgo/photcal.py`, `LBCgo/photref.py`, the pipeline options and their tests. Implements task D6 of
 `astromatic_path_plan.md` §6.1, and D2/D5 in part. Prototypes: NGC 891
 (`v4_ngc891/lbc_photcal.py`, `08`–`10`, Johnson-Kron-Cousins) and J1717+2814
 (`calibrate_J1717.py`, SDSS; kept with the data in
@@ -193,21 +193,28 @@ no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 st
    closure is ≤ 0.02 mag in all.
 4. **Pipeline:** `go_photcal`, the `go_register` option, a zero-point column in
    the quick look, documentation.
+   *Done.* `go_photcal`, `go_register(photcal=True)` and `lbcgo(photcal=True)`,
+   all off by default (P4). The last calibrates after all filters, so the bands
+   of a target share one query, made with a 2' margin. Run on copies of the
+   eight J1717 and NGC 891 mosaics, new minus header is as in step 2, the
+   pixels are unchanged, and each field is queried once (about 90 s including
+   the fits). `lbcgo(photcal=True)` itself was tested with stand-ins only, not
+   from raw data. The table of color terms in `conf/` is not made; until then
+   `color_terms` gives them by hand.
 5. **Tutorial** in `docs/` (PI request, 2026-12-31): photometry of a mosaic
    from start to finish, i.e. calibrate it, read the QA, measure sources, and
    turn fluxes into standard and AB magnitudes with the color term and errors.
    Every command is run on a real mosaic before it goes in.
    *Done* ahead of steps 3 and 4 at the PI's request: `docs/photometry.rst`,
-   on J1717 g and r. Add `go_photcal` to it with step 4.
+   on J1717 g and r; `go_photcal` was added with step 4.
 
 One pull request per step.
 
 ## 7. Open points
 
-- **Query margin.** The bands of a target have slightly different footprints,
-  so `calibrate_mosaic` on each queries the services again (minutes when the
-  ESA archive is slow). The tutorial queries once with a 3' margin;
-  `go_photcal` should do the same.
+- **Bright I stars.** In NGC 891 I the 23 stars with I < 18 are 0.026 mag
+  fainter in the mosaic than in PS1, against +0.002 at 18–19. Perhaps
+  nonlinearity near saturation; the effect on the zero point is ~0.001 mag.
 - **Flux errors.** SExtractor's `FLUXERR_APER` is too small in mosaics: empty
   apertures in J1717 g, r give 1.4 times more noise at 2", 1.9 at 4" and 2.5
   at 6". The tutorial measures it; `mosaic_photometry` could.

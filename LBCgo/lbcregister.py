@@ -17,6 +17,7 @@ import warnings
 from astropy.time import Time
 from .exceptions import LBCgoWarning
 from . import masks as lbcmasks
+from .photcal import go_photcal
 
 
 
@@ -1217,8 +1218,9 @@ def go_swarp(inputfiles,
 
     Returns
     -------
-    None
-        Writes the mosaic and ``<name>.weight.fits`` (by default
+    str or None
+        Path of the mosaic; None if all chips were left out. Writes the
+        mosaic and ``<name>.weight.fits`` (by default
         ``<object>.<camera>.<filter>.mos.fits`` next to the input chips, or
         in `output_directory`), plus two provenance sidecars:
         ``.mos.swarp.xml`` (SWarp's XML report) and ``.mos.inputs.ecsv``
@@ -1227,6 +1229,8 @@ def go_swarp(inputfiles,
         ``FLXSCALE`` is ~1/EXPTIME), ``EXPTIME``/``TEXPTIME``/``NCOMBINE``,
         an effective ``GAIN`` and conservative ``SATURATE`` for those units,
         observation dates, airmass, and LBCgo/SWarp/astrometry provenance.
+        The ``.photcal.ecsv``/``.pdf`` of a mosaic that is replaced are
+        removed, as its zero point goes with it.
     """
 
     combine_type = str(combine_type).upper()
@@ -1432,6 +1436,14 @@ def go_swarp(inputfiles,
                          else None,
                          verbose=verbose, excluded=excluded,
                          qa_file=qa_file)
+
+    # The zero point of an earlier mosaic went with its header, so its
+    # photometric QA would describe something that no longer exists
+    for suffix in ('.photcal.ecsv', '.photcal.pdf'):
+        stale = os.path.splitext(output_filename)[0] + suffix
+        if os.path.exists(stale):
+            os.remove(stale)
+    return output_filename
 
 
 def _lbcgo_commit():
@@ -1670,7 +1682,9 @@ def go_register(filter_directories,
                 scamp_args = None,
                 swarp_args = None,
                 verbose=True,
-                keep_bad_chips=False):
+                keep_bad_chips=False,
+                photcal=False,
+                photcal_args=None):
     """Perform astrometric registration and image combination for LBC chip-extracted data.
     
     This function coordinates the complete astrometric processing pipeline for LBC data
@@ -1683,6 +1697,7 @@ def go_register(filter_directories,
     1. Source extraction on individual chip images using SExtractor
     2. Astrometric solution calculation using SCAMP with iterative refinement
     3. Image resampling and combination using SWARP to create final mosaics
+    4. Photometric zero points of the mosaics (optional)
     
     Parameters
     ----------
@@ -1730,11 +1745,20 @@ def go_register(filter_directories,
         Passed to `go_swarp`: combine chips whose astrometry is flagged in
         ``astrometry_qa.ecsv`` instead of leaving them out (with a
         warning). Default: False
+    photcal : bool, optional
+        Calibrate the mosaics made here against catalog stars, once all are
+        done, and write the zero points to their headers
+        (:func:`~LBCgo.photcal.go_photcal`; queries Gaia, Pan-STARRS1 and
+        SDSS). Needs ``do_swarp=True``; call ``go_photcal`` for existing
+        mosaics. Default: False
+    photcal_args : dict or None, optional
+        Extra keyword arguments for ``go_photcal`` (e.g.
+        ``dict(system='JKC')``). Default: None
         
     Returns
     -------
-    None
-        Working files (catalogs, SCAMP ``.head`` files, check plots,
+    list of str
+        Paths of the mosaics made. Working files (catalogs, SCAMP ``.head`` files, check plots,
         ``astrometry_qa.ecsv``) stay in each filter directory. The mosaic,
         ``<object>.<camera>.<filter>.mos.fits``, its weight map and its
         provenance sidecars go to the target directory, the parent of the
@@ -1783,7 +1807,13 @@ def go_register(filter_directories,
         if filter_directories[j][-1] != '/':
             filter_directories[j] += '/'
 
+    if photcal and not do_swarp:
+        warnings.warn('photcal=True has no effect with do_swarp=False; use '
+                      'LBCgo.photcal.go_photcal for existing mosaics',
+                      LBCgoWarning)
+
     # Loop through each of the filter directories:
+    mosaics = []
     for fltdr in filter_directories:
         input_filenames = []
         # Target directory (<object>/) = parent of the filter directory;
@@ -1846,6 +1876,13 @@ def go_register(filter_directories,
             swarp_kw = dict(output_directory=target_directory,
                             keep_bad_chips=keep_bad_chips, qa_file=qa_used)
             swarp_kw.update(swarp_args or {})
-            go_swarp(input_filenames,
-                     verbose=verbose,
-                     **swarp_kw)
+            mosaic = go_swarp(input_filenames,
+                              verbose=verbose,
+                              **swarp_kw)
+            if mosaic is not None:
+                mosaics.append(mosaic)
+
+    # After the loop, so that the bands of a target share one query
+    if photcal and mosaics:
+        go_photcal(mosaics, **{'verbose': verbose, **(photcal_args or {})})
+    return mosaics
