@@ -13,7 +13,18 @@ You need
 - SExtractor;
 - a network connection, the first time a field is calibrated.
 
-The pipeline does not calibrate mosaics by itself yet.
+If you only want zero points in the headers, one call does it for all mosaics
+of a target::
+
+    from LBCgo import go_photcal
+
+    go_photcal('J1717+2814/')
+
+as does ``photcal=True`` in :func:`~LBCgo.lbcproc.lbcgo`, for new reductions.
+For each mosaic it also writes the fits (``.mos.photcal.ecsv``) and a figure of
+the residuals (``.mos.photcal.pdf``). Look at them as described under
+`Is the zero point good?`_. The steps below do the same by hand, and then use
+the result.
 
 The zero point
 --------------
@@ -74,6 +85,7 @@ only read. For *g* it prints:
       Gaia DR4 GSPC    True 382 28.1551    0.0009 0.0632 0.0044 0.0208       False
     Pan-STARRS1 DR2   False 582 28.1682    0.0007 0.0764 0.0027 0.0172       False
           SDSS DR17   False 588 28.1609    0.0010 0.0598 0.0036 0.0228       False
+      pattern across the field: rms 0.002 (noise 0.002), -0.004 to +0.002 mag, 391 stars of Gaia DR4 GSPC
 
 The first catalog in the list with a sound fit is adopted: Gaia synthetic
 photometry (GSPC), then Pan-STARRS1, then SDSS. For *u*, SDSS comes first.
@@ -99,9 +111,11 @@ Agreement of the catalogs
     The star-to-star scatter, including the errors of the catalog: 0.01–0.05
     mag in the fields tried so far.
 ``illumination``
-    A smooth pattern of the residuals across the field, measured if there are
-    at least 100 stars. It is reported, and included in the error, but **not
-    removed** from the mosaic.
+    A smooth pattern of the residuals across the field. It is measured with
+    the adopted catalog if that has at least 100 stars, else with the largest
+    catalog that does. It is reported, and included in the error, but **not
+    removed** from the mosaic. ``noise`` is the rms expected from the scatter
+    of the stars alone. See `If there is a pattern across the field`_.
 
 ::
 
@@ -153,6 +167,22 @@ of the right panel suggests saturation; at the faint end, a problem with the
 sky or with the catalog. Here the faintest stars (*g* > 19.5) are 0.01
 mag brighter in the Gaia catalog than in the mosaic; leaving them out changes
 the zero point by 0.002 mag.
+
+If there is a pattern across the field
+--------------------------------------
+
+What to do depends on its size and on the use:
+
+- **About 0.01 mag or less, or no larger than its noise:** nothing. It is in
+  ``PHOTZPER``.
+- **Larger, but only one source matters,** or colors near one position: use the
+  residuals of the stars near it to adjust the zero point there.
+- **Larger, with sources across the field:** correct the magnitudes with the
+  fitted surface. Its terms are in ``illumination`` and in
+  ``.mos.photcal.ecsv``; add the surface (catalog − LBC) to the magnitudes, and
+  don't use it beyond the stars it was fitted to.
+- **The same pattern in several fields of a filter:** the flat is the likely
+  cause, and the place to correct it. LBCgo can't do that yet.
 
 Write it to the header
 ----------------------
@@ -423,7 +453,8 @@ Sloan filters have the SDSS system only, the Bessel filters (but *U*) JKC only.
 
 **Few stars.** If the color term can't be fitted, give one measured on another
 field with the same filter: ``calibrate_mosaic(mosaic, color_term=0.063,
-e_color_term=0.005)``.
+e_color_term=0.005)``, or ``go_photcal(mosaics, color_terms={'g-SLOAN': (0.063,
+0.005)})``.
 
 **Your own reference stars.** :func:`~LBCgo.photcal.measure_zeropoint` takes
 any table with ``ra``, ``dec`` and a column per band, e.g. ``g`` and ``r``.

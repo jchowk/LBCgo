@@ -99,6 +99,22 @@ re-run just SCAMP and SWarp::
     # Step 3: Image co-addition (after removing any frames with bad solutions)
     go_register(fltr_dirs, do_sextractor=False, do_scamp=False, do_swarp=True)
 
+Photometric zero points
+-----------------------
+
+To calibrate the mosaics against catalog stars as part of the reduction::
+
+    lbcgo(photcal=True)
+
+or afterwards, for all mosaics of a target::
+
+    from LBCgo import go_photcal
+
+    go_photcal('NGC891/')
+
+Both write the zero points to the headers of the mosaics. See
+:doc:`photometry`.
+
 Output products
 ---------------
 
@@ -111,6 +127,7 @@ After a full reduction run, the working directory contains:
   - ``<object>.<camera>.<filter>.mos.weight.fits`` — its weight map
   - ``.mos.inputs.ecsv`` and ``.mos.swarp.xml`` — provenance of each co-add
   - ``<target>.quicklook.pdf`` / ``.ecsv`` — quick-look QA of all its mosaics
+  - ``.mos.photcal.ecsv`` / ``.pdf`` — zero-point fits (with ``photcal=True``)
 
 - ``<target>/<filter>/`` — working files: flat-fielded chip images
   (``*_1.fits`` … ``*_4.fits``) with their mask/weight maps, SExtractor

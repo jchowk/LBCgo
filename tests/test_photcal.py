@@ -229,6 +229,12 @@ def test_fit_illumination():
     # Each term has an error of ~0.001 mag rms over the field
     assert fit['rms'] == pytest.approx(truth.std(), abs=0.004)
     assert fit['scatter'] == pytest.approx(0.02, rel=0.15)
+    # 5 terms, 400 stars
+    assert fit['noise'] == pytest.approx(0.02 * np.sqrt(5 / 400), rel=0.15)
+    flat = [photcal.fit_illumination(rng.normal(0, 0.02, 400), x, y)['rms']
+            for _ in range(200)]
+    assert np.sqrt(np.mean(np.square(flat))) == pytest.approx(fit['noise'],
+                                                              rel=0.2)
 
 
 # ---------------------------------------------------------------------------
