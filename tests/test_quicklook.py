@@ -259,6 +259,19 @@ def test_make_quicklook_writes_table_and_figure(target):
     np.testing.assert_allclose(t['sky_cell_rms'], 0.13, atol=0.02)
 
 
+def test_quicklook_figure_is_opaque(target, tmp_path):
+    """Also with savefig.transparent set in the user's matplotlibrc."""
+    mpl = pytest.importorskip('matplotlib')
+    from matplotlib.image import imread
+    results = [r for r in (ql.summarize_filter(d) for d in
+                           sorted(target.iterdir()) if d.is_dir()) if r]
+    png = tmp_path / 'quicklook.png'
+    with mpl.rc_context({'savefig.transparent': True}):
+        ql._plot('X', results, png)
+    image = imread(png)
+    assert image.shape[2] == 3 or np.all(image[..., 3] == 1)
+
+
 def test_make_quicklook_output_directory(target, tmp_path):
     pytest.importorskip('matplotlib')
     outdir = tmp_path / 'qa'

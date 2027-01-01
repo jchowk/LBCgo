@@ -384,7 +384,8 @@ def _plot(target, results, output):
                      pad=0.03, label='cell median / σ_pix')
     fig.suptitle(f'{target}: LBCgo quick look', fontsize=12)
     fig.tight_layout()
-    fig.savefig(output)
+    # Whatever the user's matplotlibrc: black labels need a light background
+    fig.savefig(output, transparent=False)
 
 
 def make_quicklook(target_directory, output_directory=None, verbose=True):
