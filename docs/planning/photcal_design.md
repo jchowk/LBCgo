@@ -200,7 +200,7 @@ no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 st
    pixels are unchanged, and each field is queried once (about 90 s including
    the fits). `lbcgo(photcal=True)` was run from raw data on J1500+4836: u, g
    and r were calibrated in one call (13 min); i needed a second one without
-   chip 4, whose astrometry failed. Against SDSS the header zero points give
+   chip 4, whose astrometry failed (since fixed; astromatic plan, A9). Against SDSS the header zero points give
    −0.012, −0.023, −0.007, +0.010 in u, g, r, i. The table of color terms in `conf/` is not made; until then
    `color_terms` gives them by hand.
 5. **Tutorial** in `docs/` (PI request, 2026-12-31): photometry of a mosaic

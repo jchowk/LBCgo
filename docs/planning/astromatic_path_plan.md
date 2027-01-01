@@ -94,6 +94,10 @@ be written in cloud sessions.
   - Executable names: `sex`/`source-extractor`, `swarp`/`SWarp` accepted
     via `find_astromatic_tool` (SExtractor, SCAMP, SWarp call sites and
     `check_external_dependencies`).
+  - SExtractor merges `<image>.head` into the catalog header by default, so
+    a second run in the same directory started SCAMP from the earlier
+    solution, right or wrong. `go_sextractor` now passes a `HEADER_SUFFIX`
+    that matches no file (2027-01-01).
   - Synthetic check (SExtractor 2.28.2): with the old settings
     (`DEBLEND_MINCONT 0.005`, mesh 64) two stars 40–50 px from a galaxy core
     stay merged into the galaxy segment; with the new defaults both are
@@ -325,6 +329,32 @@ Correctness on real data:
       them in `ASTRNEXC`/`HISTORY` and the inputs table's `excluded`; no
       mosaic if all are flagged; `keep_bad_chips=True` in `lbcgo`,
       `go_register`, `go_swarp`. Threshold tuning on more fields remains.
+      **One misplaced chip (2027-01-01).** In J1500+4836 i, chip 4 was lost
+      in all three exposures and the per-exposure `ref_rms` flagged all 12
+      chips, so there was no mosaic.
+      - Cause: in iteration 1 SCAMP matched chip 4 in two exposures
+        (contrast 7) but missed by ~20″ in 114344 (contrast 2.4). Through the
+        distortion shared by the exposures (`STABILITY_TYPE INSTRUMENT`) the
+        error moved chip 4 in all of them: 33″, 100″, 300″ in iterations 2–4.
+        r has the same weak exposure (contrast 2.8) and recovers. The data
+        are good. (Differences between the `CRPIX` of the raw header and of
+        the `.head` mean nothing by themselves: SCAMP moves `CRVAL` to the
+        field center.)
+      - Recovery (`recover_chips=True` in `go_scamp_joint`): chips that fail
+        `chip_astrometry_qa` are placed by `align_chip_to_reference` (peak of
+        the detection − star offsets over rotations of ±3°), and the field is
+        solved again from there. Pattern matching stays on: with `MATCH N`
+        the solution diverged. Chips that still fail are left out of a last
+        solution (their detections are flagged), so that they do not bend
+        the distortion of the others. A new solution is kept only if it is
+        better; fields where every chip passes are not touched.
+      - QA (`merge_chip_qa`): `ref_rms` and `low_contrast` no longer flag a
+        chip that passes its own check (≥ 10 stars, `match_rms` ≤
+        `max_ref_rms`) if another chip of the solution fails; they are kept
+        in the column `waived`. New column `recovery`: `realigned` or
+        `left_out`.
+      - Result: i with four chips, chip 4 at 0.041–0.048″ against Gaia
+        (68–71 stars), chips 1–3 at 0.032–0.056″; u, g and r unchanged.
 - [ ] **A10. Flux scale and unit.** Check that SCAMP `FLXSCALE` values are
       sensible on V3 (compare with the ratio of matched-star fluxes and
       with `EXPTIME`), and make the coadd unit ADU/s (PI preference, plan

@@ -313,6 +313,22 @@ def test_sextractor_catalog_of_synthetic_stars(tmp_path):
 # SWarp
 # ---------------------------------------------------------------------------
 
+@needs_sex
+def test_sextractor_ignores_head_of_earlier_run(tmp_path):
+    """A .head left by an earlier SCAMP run does not get into the catalog
+    header, where the next SCAMP run would start from it."""
+    from LBCgo.lbcregister import go_sextractor
+    chip = Path(_write_chip(tmp_path, 0, 1, _stars()))
+    chip.with_suffix('.head').write_text(
+        'CRPIX1  = 9999.0\nPV1_1   = 1.5\nEND\n')
+    go_sextractor(str(chip), verbose=False)
+    with fits.open(chip.with_suffix('.cat')) as hdul:
+        cards = hdul['LDAC_IMHEAD'].data.tobytes().decode('ascii')
+    hdr = fits.Header.fromstring(cards)
+    assert 'PV1_1' not in hdr
+    assert hdr['CRPIX1'] == fits.getheader(chip, 1)['CRPIX1']
+
+
 def _measure(image, px, py, half=4, radius=8):
     """Centre of mass in a (2 half + 1)^2 box and flux within `radius` px,
     at 0-based pixel positions (px, py) on a background-subtracted image."""
