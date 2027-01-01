@@ -186,7 +186,11 @@ Definition (Johnson–Kron–Cousins, i.e. the Landolt system):
 
 * F is the flux in a 12″-diameter aperture, in coadd units (ADU s⁻¹). In
   practice it is measured in an aperture of about 3×FWHM and corrected to 12″
-  with a curve of growth (+0.05 to +0.14 mag).
+  with a curve of growth, which makes magnitudes brighter by 0.05–0.14 mag.
+  (Until 2026-12-12 `08_zeropoints.py` applied this correction with the wrong
+  sign, so every ZP was too small by 2 × apcor; see `ZP_CONCERNS_2026-12-11.md`,
+  kept with the data in `Data/LBT/FinalImages/NGC891/`.
+  The values below are the corrected ones.)
 * colour0 = 0.8 for B−V, 1.0 for V−I and 0.5 for U−B.
 * ZP holds the extinction at the coadd's airmass and the coadd's own SCAMP
   flux normalisation, so it differs between `def` and `ext_bigmesh`.
@@ -197,10 +201,10 @@ position-dependent structure seen in the residual maps.
 
 | coadd | ZP | c (SA98) | stars | rms | GSPC − PS1 |
 |---|---|---|---|---|---|
-| B def / ext_bigmesh | 27.475 / 27.447 ± 0.015 | −0.138 (B−V) | 416 / 425 | 0.040 | −0.002 / +0.001 |
-| V def / ext_bigmesh | 27.517 / 27.520 ± 0.015 | −0.071 (B−V) | 555 / 556 | 0.021 | 0.000 / +0.002 |
-| I def / ext_bigmesh | 27.418 / 27.401 ± 0.015 | −0.026 (V−I) | 341 / 343 | 0.028 | (GSPC saturated) |
-| U def / ext_bigmesh | 25.660 / 25.663 ± 0.07 (**provisional**) | −0.09 ± 0.14 (U−B) | — | — | — |
+| B def / ext_bigmesh | 27.630 / 27.603 ± 0.015 | −0.138 (B−V) | 416 / 425 | 0.040 | −0.002 / +0.001 |
+| V def / ext_bigmesh | 27.616 / 27.620 ± 0.015 | −0.071 (B−V) | 555 / 556 | 0.021 | 0.000 / +0.002 |
+| I def / ext_bigmesh | 27.594 / 27.576 ± 0.015 | −0.026 (V−I) | 341 / 343 | 0.028 | (GSPC saturated) |
+| U def / ext_bigmesh | 25.931 / 25.935 ± 0.07 (**provisional**) | −0.09 ± 0.14 (U−B) | — | — | — |
 
 How the pipeline works and what it checks:
 
@@ -230,8 +234,8 @@ How the pipeline works and what it checks:
   and I, as they must. That confirms the 1.7–2.6% offset between the coadds
   (§5) comes only from SCAMP's normalisation.
 * **SA98.** The standard frames were dithered onto each chip in turn, so the
-  coadd is a ring. Results: V 27.289 (516 stars, rms 0.018), B 27.335 (383,
-  0.028), I 27.253 (522, 0.060), U 25.374 (89, 0.076). Only 9–12 Landolt
+  coadd is a ring. Results: V 27.517 (516 stars, rms 0.018), B 27.498 (383,
+  0.028), I 27.464 (522, 0.060), U 25.653 (89, 0.076). Only 9–12 Landolt
   (2009) stars are unsaturated even in 2–3 s; they cluster in the field
   centre and give V 0.034 mag fainter and U 0.075 mag brighter than GSPC.
   The V residual map has a ±0.03 mag left–right gradient, so the Landolt
@@ -243,8 +247,8 @@ How the pipeline works and what it checks:
   chip-to-chip/illumination problem, and it sets the 0.015 mag systematic
   error. A star flat (D3) would remove it.
 * **Transfer from SA98 fails.** Comparing count-rate ZPs, NGC 891 is brighter
-  than SA98 by +0.15 (B), +0.25 (V) and +0.16 mag (I) for ΔX = 0.34. That
-  implies 0.45–0.74 mag/airmass, several times what Mt Graham sees. Likely
+  than SA98 by +0.14 (B), +0.12 (V) and +0.12 mag (I) for ΔX = 0.34. That
+  implies 0.35–0.43 mag/airmass, several times what Mt Graham sees. Likely
   causes: (a) shutter timing in the 2.2–3.3 s standard exposures, if the true
   exposure is ~0.2–0.4 s shorter than `EXPTIME`; (b) changing transparency.
   B and V (taken simultaneously by the two cameras) both dip 4–5% in one
@@ -264,7 +268,44 @@ Header keywords (added 2026-12-11 with `scripts/10_write_zp_headers.py`, after
 your OK; image data checked unchanged by checksum) in the 8 NGC 891 coadds:
 `PHOTZP`, `PHOTZPER`, `PHOTCTRM`, `PHOTCTER`, `PHOTCOL`, `PHOTCOL0`,
 `PHOTBAND`, `PHOTSYS`, `PHOTAPER` (12″), `PHOTREF`, `PHOTPROV` (T for U),
-`PHOTNSTR`, `PHOTRMS`. The SA98 coadds have no keywords.
+`PHOTNSTR`, `PHOTRMS`. The SA98 coadds have no keywords. **Rewritten
+2026-12-12** after the aperture-correction sign fix in 08 (08–10 rerun;
+new HISTORY card; the old tables and header values are kept as
+`qa/photcal/*_pre-signfix.*`).
+
+Open points (from `ZP_CONCERNS_2026-12-11.md`, which compares these coadds
+with Landolt-calibrated WIYN secondary standards, 17–23 mag):
+
+* **I colour term.** The headers have −0.026 (V−I), from SA98; the secondaries
+  give −0.110 ± 0.018. A star at V−I ≈ 0.5 moves by ~0.05 mag. B and V agree
+  better (−0.150 ± 0.011 and −0.095 ± 0.009, against −0.138 and −0.071).
+* **PS1→JKC in I** has a colour slope of about +0.1 to +0.15 mag per mag of
+  V−I relative to Landolt, in the LBT and the WIYN data alike, so it comes
+  from the transformation. An I colour term fitted to PS1 has the wrong sign.
+  *Update 2026-12-31:* the wrong sign came from converting with g−r, which
+  levels off for red stars. `LBCgo.photcal` converts R and I with r−i and
+  gets −0.020 ± 0.003, close to SA98. The disagreement with the secondaries
+  (−0.110) remains.
+* **I zero point.** The refit gives 27.550 (`def`) and 27.499 (`ext_bigmesh`),
+  0.04 and 0.08 mag below the headers, with 2–3 times the rms of B and V. Use
+  a ±0.05 mag systematic in I until this is understood. The LBT − WIYN
+  differences in I also grow toward faint stars (−0.06 at I ≈ 18–19, −0.23 at
+  I ≈ 22–23); the cause is not known.
+  *Update 2026-12-31:* `photcal` gives 27.585 ± 0.019 (`def`), 0.009 below
+  the header. Its error does not include the disagreement with the
+  secondaries, so the ±0.05 mag still applies.
+* **U** is still the provisional transfer from SA98. Its colour-term error
+  (±0.14 per mag of U−B) alone is ±0.18 mag for a hot star at U−B ≈ −0.8.
+  *Update 2026-12-31:* Gaia DR4 GSPC reaches fainter than DR3 and has ~100
+  unsaturated U stars in the field. With them `photcal` gives
+  25.985 ± 0.040 (`def`) and a colour term of +0.045 ± 0.025, both consistent
+  with the transfer. Still provisional (U from XP spectra, no SDSS here); the
+  headers keep the transferred value.
+* **No test covers the aperture correction.** GSPC and PS1 agreed with each
+  other because both were fitted with the same biased magnitudes. A test must
+  apply the ZP to the 12″ fluxes and recover the catalogue magnitudes.
+  *Update 2026-12-31:* done for `LBCgo.photcal` (`tests/test_photcal.py`),
+  where a flipped sign makes the test fail. The prototype here has no test.
 
 Suggested LBCgo design (once this moves into the package): a `photcal`
 module run after `go_swarp`, per coadd:
@@ -313,7 +354,9 @@ on 2026-12-11).
      `10_write_zp_headers.py`.
 
   08–10 run on the top-level coadds as they are. Without SA98 coadds, 08
-  reuses the SA98 results already in `qa/photcal/zeropoints.ecsv`. Every
+  reuses the SA98 results already in `qa/photcal/zeropoints.ecsv` (a table
+  without `meta['apcor_sign_fixed']` is from before the sign fix, and 08
+  shifts its SA98 zp/zp_rate by +2 × apcor before reusing them). Every
   script takes an LBCgo checkout as an optional first argument; the run used
   `origin/main` 2aa7b81 plus the raw-read fix of PR #35. Prototypes:
   `lbc_extsky.py` (sky model) and `lbc_photcal.py` (zero points); copies

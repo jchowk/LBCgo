@@ -47,7 +47,7 @@ for r in adopted:
         ]
         for k, v, c in cards:
             h[k] = (v, c)
-        h['HISTORY'] = 'Photometric ZP added 2026-12-11 (ngc891/scripts/08-10_*.py); airmass-specific.'
+        h['HISTORY'] = 'Photometric ZP updated 2026-12-12 (apcor sign fix in 08); airmass-specific.'
         hl.flush()
     print(f"{r['coadd']}: PHOTZP={r['zp']:.3f} +- {r['e_zp']:.3f}"
           + ('  (provisional)' if r['provisional'] else ''))

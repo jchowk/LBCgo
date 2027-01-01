@@ -106,7 +106,9 @@ def instrumental(cat, sel_ref):
     f = cat['FLUX_APER'][:, i_ref]
     ef = cat['FLUXERR_APER'][:, i_ref]
     with np.errstate(invalid='ignore', divide='ignore'):
-        m = -2.5 * np.log10(f) + apc
+        # apc = m(D_ref) - m(12") > 0, so the 12" (total) magnitude is m(D_ref) - apc.
+        # (Before 2026-12-12 this was "+ apc", which made every ZP too small by 2*apc.)
+        m = -2.5 * np.log10(f) - apc
         em = 1.0857 * ef / f
     return m, em, dict(fwhm=fwhm, d_ref=pc.APER_ARCSEC[i_ref], apcor=apc,
                        apcor_rms=apc_rms, n_apcor=n_apc, growth=growth)
@@ -156,6 +158,14 @@ if not FIELDS['SA98']['coadds'] and (OUT / 'zeropoints.ecsv').exists():
     # SA98 coadds not present (regenerate with 01 + 07): keep the earlier SA98
     # results and their colour terms
     prev = Table.read(OUT / 'zeropoints.ecsv')
+    # Tables written before the aperture-correction sign fix (2026-12-12) have
+    # zp and zp_rate too small by 2*apcor.  apcor is a constant per coadd, so
+    # the fix is an exact shift; colour terms and rms are unchanged.
+    if not prev.meta.get('apcor_sign_fixed', False):
+        sa = prev['field'] == 'SA98'
+        for c in ('zp', 'zp_rate'):
+            prev[c][sa] = prev[c][sa] + 2 * prev['apcor'][sa]
+        print('Corrected reused SA98 zp/zp_rate by +2*apcor (aperture-correction sign fix)')
     for r in prev[prev['field'] == 'SA98']:
         rows.append(tuple(r[c] for c in prev.colnames))
         if r['method'] == 'gspc_free':
@@ -301,6 +311,7 @@ for c in ('zp', 'e_zp', 'c', 'e_c', 'rms', 'zp_rate', 'rate_factor', 'apcor', 'a
 res.meta['definition'] = ('m = -2.5 log10(F [coadd units, ADU/s]) + zp + c*(colour - colour0); '
                           'F = flux in a 12" diameter aperture (aperture-corrected); '
                           'zp_rate: same for the count rate detected per exposure')
+res.meta['apcor_sign_fixed'] = True     # m_tot = m(D_ref) - apcor (fixed 2026-12-12)
 res.meta['colour0'] = {f'{a}-{b}': v for (a, b), v in COLOUR0.items()}
 res.write(OUT / 'zeropoints.ecsv', overwrite=True)
 Table(rows=ps1_transforms, names=['field', 'band', 'ps1_band', 'a2', 'a1', 'a0', 'rms', 'n']).write(
