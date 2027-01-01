@@ -176,6 +176,51 @@ def test_fit_zeropoint_ignores_nan():
     assert fit['zp'] == pytest.approx(ZP, abs=1e-6) and fit['n'] == 48
 
 
+@pytest.mark.parametrize('first', [True, False])
+def test_fit_zeropoint_color_term_is_not_biased_by_catalog_errors(first):
+    """Catalog errors of 0.04 mag over a narrow color range. The band
+    calibrated is the first or the second of the color, which biases a plain
+    fit by +0.1 or -0.1. Mean of 40 realizations."""
+    e, n, plain, corrected, quoted = 0.04, 300, [], [], []
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        color = rng.uniform(0.3, 0.9, n)
+        e1, e2 = rng.normal(0, e, (2, n))
+        # Plus intrinsic scatter, which the fit isn't told about
+        dm = (ZP + CTERM * (color - 0.6) + (e1 if first else e2) +
+              rng.normal(0, 0.02, n))
+        seen, err = color + e1 - e2, np.full(n, e)
+        plain.append(photcal.fit_zeropoint(dm, seen, err, 0.6, nboot=2)['c'])
+        fit = photcal.fit_zeropoint(
+            dm, seen, err, 0.6, e_color=np.full(n, np.sqrt(2) * e),
+            cov=np.full(n, e**2 if first else -e**2))
+        corrected.append(fit['c'])
+        quoted.append(fit['e_c'])
+    error = np.std(corrected) / np.sqrt(40)
+    assert abs(np.mean(plain) - CTERM) > 10 * error
+    assert abs(np.mean(corrected) - CTERM) < 4 * error
+    assert np.mean(quoted) == pytest.approx(np.std(corrected), rel=0.4)
+
+
+def test_fit_zeropoint_color_spread_all_noise():
+    """Stars of one color: no color term can be had, and e_c must say so."""
+    rng = np.random.default_rng(1)
+    color = 0.6 + rng.normal(0, 0.03, 100)
+    dm = ZP + rng.normal(0, 0.02, 100)
+    fit = photcal.fit_zeropoint(dm, color, np.full(100, 0.02), 0.6,
+                                e_color=np.full(100, 0.03))
+    assert np.isfinite(fit['c']) and fit['e_c'] > 0.2
+
+
+def test_core_flag_tolerates_one_exposure_of_three():
+    weight = np.full((320, 320), 3.0)
+    weight[100, 100] = 2.0                  # one of three exposures lost
+    weight[200, 200] = 1.0                  # two lost
+    weight[260, 260] = 0.0
+    xy = np.array([100, 200, 260, 50])
+    assert list(photcal._core_flags(weight, xy, xy, 4)) == [0, 1, 2, 0]
+
+
 def test_fit_illumination():
     rng = np.random.default_rng(2)
     x, y = rng.uniform(-12, 12, (2, 400))
@@ -209,6 +254,16 @@ def test_match_reference_uses_catalog_epoch():
     del ref.meta['EPOCH']
     with pytest.raises(ValueError, match='EPOCH'):
         photcal.match_reference(ref, cat)
+
+
+def test_match_reference_without_date_warns():
+    ref = Table(dict(ra=[10.0], dec=[20.0], pmra=[100.0], pmdec=[0.0]))
+    ref.meta['EPOCH'] = 2016.0
+    cat = _catalog([10.0], [20.0])
+    cat.meta.pop('MJD-OBS', None)
+    with pytest.warns(LBCgoWarning, match='no MJD-OBS'):
+        ri, _ = photcal.match_reference(ref, cat)
+    assert list(ri) == [0]
 
 
 def test_match_reference_drops_ambiguous():
@@ -329,6 +384,51 @@ def test_narrow_color_range_is_fitted_if_well_measured(tmp_path):
         path, ref[np.abs(ref['true_color'] - 0.6) < 0.2])
     assert r['n'] >= photcal.MIN_STARS_COLOR and not r['provisional']
     assert r['c'] == pytest.approx(CTERM, abs=4 * r['e_c'])
+
+
+@needs_sex
+def test_unknown_color_term_has_an_error(tmp_path):
+    """Red stars only, no color term: the zero point is off by c times their
+    mean distance from the pivot color, which its error must cover."""
+    path, ref = make_mosaic(tmp_path)
+    cat = photcal.mosaic_photometry(path)
+    red = ref[(ref['true_color'] > 0.95) & (ref['true'] > 17)][:25]
+    r = photcal.measure_zeropoint(path, red, catalog=cat)
+    assert r['provisional'] and r['c'] == 0
+    assert r['e_c'] == photcal.DEFAULT_E_COLOR_TERM
+    assert abs(r['zp'] - ZP) > 0.02 and abs(r['zp'] - ZP) < 2 * r['e_zp']
+    with pytest.warns(LBCgoWarning, match='without e_color_term'):
+        r = photcal.measure_zeropoint(path, red, color_term=CTERM,
+                                      catalog=cat)
+    assert (r['c'], r['e_c']) == (CTERM, photcal.DEFAULT_E_COLOR_TERM)
+
+
+@needs_sex
+def test_errors_of_both_bands_count(tmp_path):
+    path, ref = make_mosaic(tmp_path)
+    cat = photcal.mosaic_photometry(path)
+    ref['e_r'] = 0.01
+    n = photcal.measure_zeropoint(path, ref, catalog=cat)['n']
+    ref['e_r'][::2] = 0.15
+    assert photcal.measure_zeropoint(path, ref, catalog=cat)['n'] < 0.7 * n
+
+
+@needs_sex
+def test_missing_band_is_named(tmp_path):
+    path, ref = make_mosaic(tmp_path)
+    ref.remove_column('r')
+    with pytest.raises(ValueError, match='no column r; g-SLOAN in the SDSS'):
+        photcal.measure_zeropoint(path, ref)
+
+
+def test_write_photometry_without_result_keeps_header(tmp_path):
+    path, _ = make_mosaic(tmp_path)
+    with pytest.warns(LBCgoWarning, match='the header has none'):
+        photcal.write_photometry(path, None)
+    fits.setval(path, 'PHOTZP', value=27.5)
+    with pytest.warns(LBCgoWarning, match='earlier PHOTZP = 27.5 stays'):
+        photcal.write_photometry(path, None)
+    assert fits.getval(path, 'PHOTZP') == 27.5
 
 
 @needs_sex
