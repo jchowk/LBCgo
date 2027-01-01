@@ -133,7 +133,11 @@ installed.
 **Color term:** fitted if there are ≥ 30 stars and its error is below 0.05
 (similar colors give a larger one). Otherwise fixed to a value per filter from a small table in
 `conf/`, with provenance under `calibration/`. If that has no entry either, it
-is set to 0 and the result marked provisional.
+is set to 0 ± 0.1 and the result marked provisional.
+The catalog errors of the color, and their covariance with the band being
+calibrated, are taken out of the fit (BCES, Akritas & Bershady 1996). Without
+that, they pull the term toward +1 if the band comes first in the color and −1
+if second. Stars with an error ≥ 0.05 mag in any of the bands are not used.
 
 **`PHOTZPER`:** the statistical error, the spread between references and the
 spatial structure, in quadrature. The bootstrap error alone (0.001–0.002 mag)
@@ -141,7 +145,7 @@ is far too optimistic.
 
 **Failure:** calibration never stops a reduction or removes a mosaic. No
 network, no catalog or fewer than 10 usable stars gives an `LBCgoWarning` and
-no `PHOTZP`. Between 10 and 30 stars, or a U band without SDSS, sets
+no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 stars, or a U band without SDSS, sets
 `PHOTPROV = T`.
 
 ## 5. Traps found in the prototypes
@@ -178,11 +182,11 @@ no `PHOTZP`. Between 10 and 30 stars, or a U band without SDSS, sets
 2. **Catalogs:** the three queries, cache and fallback, tested on small saved
    responses; one optional live test.
    *Done*, in `photref.py`, with a live test behind `LBCGO_NETWORK_TESTS=1`.
-   With the queried catalogs, new minus header is +0.001, −0.006, −0.006,
-   −0.006 for J1717 u, g, r, i, and −0.001, +0.004, −0.009 for NGC 891 B, V, I
-   (U: +0.069, provisional). Zero points from the other catalogs are within
+   With the queried catalogs, new minus header is −0.001, −0.006, −0.007,
+   −0.006 for J1717 u, g, r, i, and +0.001, +0.005, −0.009 for NGC 891 B, V, I
+   (U: +0.054, provisional). Zero points from the other catalogs are within
    0.013 mag of the one adopted, except J1717 i from PS1 (+0.021) and u from
-   GSPC (−0.026).
+   GSPC (−0.024).
 3. **Real data, reading the mosaics only:** J1717 and NGC 891.
    *Done when* J1717 g, r, i and NGC 891 B, V agree with the headers within
    0.01 mag, J1717 u within 0.03, NGC 891 I within 0.03 and U within 0.1, and
@@ -213,7 +217,7 @@ One pull request per step.
   necessary. It would start as a diagnostic, after step 2.
 - The NGC 891 I-band color term. Part of the puzzle is solved: the PS1 → I
   transformation used g−r, which levels off for red stars (errors up to
-  0.07 mag at V−I > 1.75) and gave +0.05. With r−i it gives −0.022 ± 0.003,
+  0.07 mag at V−I > 1.75) and gave +0.05. With r−i it gives −0.020 ± 0.003,
   like GSPC DR4 (−0.032 ± 0.014) and SA98 (−0.026). Only the Landolt
   secondaries (−0.110 ± 0.018) disagree. More unsaturated I stars (short exposures or
   another field) would settle it.
