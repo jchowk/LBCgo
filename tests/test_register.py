@@ -1327,6 +1327,23 @@ def test_align_chip_needs_significant_peak(tmp_path):
     assert hdr is None and info['n_peak'] > 10
 
 
+def test_align_chip_uses_brightest_sources_only(tmp_path):
+    """In a crowded field the search is limited to the brightest sources:
+    it still finds the chip, and the faint rest is not used."""
+    from LBCgo.lbcregister import align_chip_to_reference
+    chip, refcat, pix, _ = _crowded_chip(tmp_path, 1, (-8, -75), -1.3)
+    cat = chip.replace('.fits', '.cat')
+    t = Table.read(cat, hdu=1)
+    # The true stars come first in the catalog; make them the brightest
+    t['MAG_AUTO'] = np.where(np.arange(len(t)) < len(pix), 18.0, 22.0)
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU(
+        t, name='LDAC_OBJECTS')]).writeto(cat, overwrite=True)
+    hdr, info = align_chip_to_reference(chip, refcat, max_sources=200)
+    full = align_chip_to_reference(chip, refcat)[1]
+    assert hdr is not None and info['n_fit'] >= 0.9 * len(pix)
+    assert info['background'] < 0.7 * full['background']
+
+
 def test_reject_detections_flags_only_given_chips(tmp_path):
     from LBCgo.lbcregister import merge_ldac, _reject_detections
     cats = [_qa_chip(tmp_path, f'e_{c}.fits', 244.8, 33.7, seed=c)[0]
@@ -1357,18 +1374,49 @@ def test_start_headers_keep_user_ahead_sections(tmp_path):
         == [10.0, None, 3.0]
 
 
-def _recovery_run(tmp_path, misplaced, **kw):
+def _chip_table(n_match, match_rms, reasons):
+    return Table({'n_match': n_match, 'match_rms': match_rms,
+                  'chip_bad': [bool(r) for r in reasons],
+                  'chip_reason': reasons})
+
+
+def test_misplaced_spares_sparse_chip_with_good_match():
+    from LBCgo.lbcregister import _misplaced
+    qa = _chip_table([60, 15, 3, 15, 0], [0.04, 0.04, 0.04, 0.3, np.nan],
+                     ['', 'few_matches', 'few_matches',
+                      'few_matches,match_rms', 'few_matches,match_rms'])
+    assert list(_misplaced(qa)) == [False, False, True, True, True]
+
+
+@pytest.mark.parametrize('rms,n,reasons,better', [
+    (0.03, 60, ['', '', '', 'match_rms'], True),     # others improve
+    (0.0475, 60, ['', '', '', 'match_rms'], False),  # by 5% only
+    (0.03, 50, ['', '', '', 'match_rms'], False),    # by losing stars
+    (0.05, 60, ['', '', '', ''], True),              # fewer failures
+    (0.03, 60, ['', 'match_rms', '', ''], False),    # a good chip is lost
+])
+def test_better_solution_without_a_chip(rms, n, reasons, better):
+    from LBCgo.lbcregister import _better_solution
+    old = _chip_table([60] * 4, [0.05] * 3 + [0.3], ['', '', '', 'match_rms'])
+    new = _chip_table([n] * 4, [rms] * 4, reasons)
+    assert _better_solution(old, new, [False, False, False, True]) is better
+
+
+def _recovery_run(tmp_path, misplaced, not_found=(), sparse=(), **kw):
     """go_scamp_joint on four chips with a simulated SCAMP.
 
     `misplaced(started, rejected)` gives the chips SCAMP puts 20" off, from
     the chips with a starting header and those with rejected detections.
+    The position search finds nothing for the chips `not_found` and raises
+    for them if they are negative; those in `sparse` have only 15 stars.
     Returns the QA table, the chip files and the number of SCAMP calls."""
     from LBCgo.lbcregister import go_scamp_joint, read_head_sections
     from astropy.coordinates import SkyCoord
     files, skies = [], []
     for c in (1, 2, 3, 4):
         f, sky = _qa_chip(tmp_path, f'lbcr.20160209.113734_{c}.fits',
-                          225.0 + 0.04 * c, 48.6, seed=c)
+                          225.0 + 0.04 * c, 48.6, seed=c,
+                          nstar=15 if c in sparse else 40)
         fits.setval(f, 'MJD-OBS', value=57427.0, ext=0)
         files.append(f); skies.append(sky)
     good = [Path(f.replace('.fits', '.head')).read_text() for f in files]
@@ -1405,8 +1453,19 @@ def _recovery_run(tmp_path, misplaced, **kw):
         t.meta['max_ref_rms'] = max_ref_rms
         return t
 
+    from LBCgo.lbcregister import align_chip_to_reference
+
+    def search(chip, refcat):
+        c = int(chip[-6])
+        if -c in not_found:
+            raise MemoryError('too many pairs')
+        if c in not_found:
+            return None, dict(n_peak=0, background=0., n_fit=0)
+        return align_chip_to_reference(chip, refcat)
+
     with patch('shutil.which', return_value='/usr/bin/scamp'), \
          patch('LBCgo.lbcregister.Popen', side_effect=fake_scamp) as mp, \
+         patch('LBCgo.lbcregister.align_chip_to_reference', search), \
          patch('LBCgo.lbcregister.scamp_qa_table', side_effect=fake_qa):
         before = [Path(f.replace('.fits', '.cat')).read_bytes() for f in files]
         qa = go_scamp_joint(files, num_iterations=2, verbose=False,
@@ -1434,15 +1493,58 @@ def test_recovery_realigns_misplaced_chip(tmp_path):
     assert np.all(qa['match_rms'] < 0.01)
 
 
-def test_recovery_leaves_out_hopeless_chip(tmp_path):
-    """Chip 4 stays wrong and drags chip 3 along; without chip 4's
-    detections chip 3 is right."""
-    qa, _, calls = _recovery_run(
-        tmp_path, lambda started, rejected:
-        {4} if 4 in rejected else {4} if started else {3, 4})
+@pytest.mark.parametrize('chip4', [4, -4])
+def test_recovery_of_others_when_one_chip_is_not_found(tmp_path, chip4):
+    """Chip 4 is not found (or its search fails) and pulls chip 3 off again
+    as long as its detections are used: chip 3 is realigned, and only chip 4
+    is left out."""
+    from LBCgo.exceptions import LBCgoWarning
+
+    def run():
+        return _recovery_run(
+            tmp_path, lambda started, rejected:
+            {4} if 3 in started and 4 in rejected else {3, 4},
+            not_found=(chip4,))
+    if chip4 < 0:
+        with pytest.warns(LBCgoWarning, match='Position search failed for '
+                          r'lbcr.*_4\.fits: MemoryError'):
+            qa, _, calls = run()
+    else:
+        qa, _, calls = run()
     assert calls == 6
     assert list(qa['bad']) == [False, False, False, True]
     assert list(qa['recovery']) == ['', '', 'realigned', 'left_out']
+
+
+def test_recovery_of_others_when_scamp_loses_the_weakest(tmp_path):
+    """Chips 3 and 4 are both found, but SCAMP loses chip 4, which has the
+    fewest stars, again, and chip 3 with it. Only chip 4 is left out."""
+    qa, _, calls = _recovery_run(
+        tmp_path, lambda started, rejected:
+        {4} if started == {3} and rejected == {4} else {3, 4}, sparse=(4,))
+    assert calls == 6
+    assert list(qa['bad']) == [False, False, False, True]
+    assert list(qa['recovery']) == ['', '', 'realigned', 'left_out']
+
+
+def test_recovery_does_not_leave_out_sparse_chip(tmp_path):
+    """A chip with few stars but a good match keeps its solution (it is
+    still flagged), although without it the solution would be accepted by
+    the other chips."""
+    qa, _, calls = _recovery_run(
+        tmp_path, lambda started, rejected: {4} if rejected else set(),
+        sparse=(4,))
+    assert calls == 4           # one new start, nothing left out
+    assert list(qa['reason']) == ['', '', '', 'few_matches']
+    assert list(qa['recovery']) == [''] * 4
+    assert qa['n_match'][3] == 15 and qa['match_rms'][3] < 0.01
+
+
+def test_recovery_keeps_solution_if_leaving_out_gains_nothing(tmp_path):
+    qa, _, calls = _recovery_run(tmp_path, lambda started, rejected: {4})
+    assert calls == 6
+    assert list(qa['bad']) == [False, False, False, True]
+    assert list(qa['recovery']) == [''] * 4
 
 
 def test_recovery_keeps_first_solution_if_not_better(tmp_path):

@@ -783,7 +783,8 @@ def chip_astrometry_qa(chip_files, refcat_file, match_radius=0.5,
 
 def align_chip_to_reference(chip_file, refcat_file, max_shift=150.,
                             max_rotation=3., max_magerr=0.05,
-                            min_matches=10, max_false_alarm=1e-6):
+                            min_matches=10, max_false_alarm=1e-6,
+                            max_sources=1500):
     """Linear WCS of a chip from a search for its offset to the reference.
 
     Independent of SCAMP's pattern matching. The reference stars are put on
@@ -811,6 +812,10 @@ def align_chip_to_reference(chip_file, refcat_file, max_shift=150.,
     max_false_alarm : float, optional
         Largest expected number of chance peaks this high over the whole
         search (Poisson). Default: 1e-6
+    max_sources : int, optional
+        Use at most this many of the brightest detections, and twice as many
+        of the brightest stars (the area searched is about twice the chip),
+        which bounds time and memory in crowded fields. Default: 1500
 
     Returns
     -------
@@ -833,8 +838,11 @@ def align_chip_to_reference(chip_file, refcat_file, max_shift=150.,
     cat = Table.read(os.path.splitext(chip_file)[0] + '.cat',
                      hdu='LDAC_OBJECTS')
     cat = cat[(cat['FLAGS'] == 0) & (cat['MAGERR_AUTO'] < max_magerr)]
+    if len(cat) > max_sources:
+        cat = cat[np.argsort(cat['MAG_AUTO'])[:max_sources]]
     det = np.column_stack([cat['XWIN_IMAGE'], cat['YWIN_IMAGE']]).astype(float)
     ref = Table.read(refcat_file, hdu='LDAC_OBJECTS')
+    ref.sort('MAG')
     # Tangent-plane position (deg) of each star about CRVAL; the linear WCS
     # relates it to pixels. Stars far from the field are dropped first: the
     # projection is undefined beyond 90 deg.
@@ -854,7 +862,8 @@ def align_chip_to_reference(chip_file, refcat_file, max_shift=150.,
     half = 5. * np.ceil(max_shift / scale / 5.)      # px, whole 5-px bins
     # Stars that can land on the chip at any shift and rotation searched
     reach = half + np.radians(max_rotation) * np.hypot(*center)
-    star = star[np.all(np.abs(star) < center + reach, axis=1)]
+    inside = np.all(np.abs(star) < center + reach, axis=1)
+    star, plane = (v[inside][:2 * max_sources] for v in (star, plane))
     info = dict(n_peak=0, background=np.nan, rotation=np.nan,
                 shift=(np.nan, np.nan), n_fit=0, fit_rms=np.nan)
     if len(det) < min_matches or len(star) < min_matches:
@@ -974,18 +983,67 @@ def _reject_detections(merged_catalog, extensions):
                 fh.write(bytes([value | 0x80]))
 
 
-def merge_chip_qa(qa, chip_qa, min_own_matches=10):
+# Fewest matched stars that show a chip to be in the right place: chance
+# matches (within 0.5") are at most a few per chip
+MIN_OWN_MATCHES = 10
+
+
+def _misplaced(chip_qa, min_own_matches=MIN_OWN_MATCHES):
+    """True for chips of a `chip_astrometry_qa` table that fail and are not
+    shown to be in the right place.
+
+    ``few_matches`` alone also flags a correct chip with few stars (e.g.
+    half covered by a galaxy); with at least `min_own_matches` stars at a
+    good rms its solution is right.
+    """
+    return np.array([bool(r['chip_bad'])
+                     and not (r['chip_reason'] == 'few_matches'
+                              and r['n_match'] >= min_own_matches)
+                     for r in chip_qa], dtype=bool)
+
+
+def _better_solution(old, new, rejected=None, min_gain=0.1):
+    """Is the solution with chip QA `new` better than the one with `old`?
+
+    Yes if fewer chips fail. For a solution made without the detections of
+    the `rejected` chips (boolean array), which are lost to it, no chip may
+    fail that passed before, and it is also better if the rms against the
+    reference stars of the chips that pass in both falls by more than the
+    fraction `min_gain`, with no fewer than 95% of the matches. (Without a
+    correct chip 4 the rms of J1500+4836 r fell by 5%, from the greater
+    freedom of the fit alone.)
+    """
+    was, now = np.array(old['chip_bad']), np.array(new['chip_bad'])
+    if rejected is None:
+        return bool(now.sum() < was.sum())
+    if np.any(now & ~was):
+        return False
+    if now.sum() < was.sum():
+        return True
+    keep = ~was & ~now & ~np.asarray(rejected)
+    if not np.any(keep):
+        return False
+
+    def pooled(qa):
+        n = np.array(qa['n_match'], dtype=float)[keep]
+        return n.sum(), np.sqrt(
+            np.sum(n * np.array(qa['match_rms'])[keep]**2) / n.sum())
+    (n_old, rms_old), (n_new, rms_new) = pooled(old), pooled(new)
+    return bool(n_new >= 0.95 * n_old and rms_new < (1 - min_gain) * rms_old)
+
+
+def merge_chip_qa(qa, chip_qa, min_own_matches=MIN_OWN_MATCHES):
     """Add the `chip_astrometry_qa` columns to the SCAMP QA table and
     combine the flags of both into ``bad``/``reason``.
 
     SCAMP's ``ref_rms`` and ``low_contrast`` are one number per exposure, and
     the distortion is shared by all exposures, so one misplaced chip can
-    raise them for every chip. Where some chip of the solution fails its own
-    check (``chip_bad``), which explains a poor exposure-level number, these
+    raise them for every chip. Where some chip of the solution is misplaced
+    (`_misplaced`), which explains a poor exposure-level number, these
     two flags are dropped for the chips that are shown to be good: own check
     passed, at least `min_own_matches` stars matched, and ``match_rms``
     within the table's ``max_ref_rms``. The dropped flags are kept in the
-    column ``waived``. If every chip passes its own check, a poor
+    column ``waived``. If no chip is misplaced, a poor
     exposure-level number is unexplained and flags the exposure as before.
     """
     key = {(r['exposure'], int(r['chip'])): r for r in chip_qa}
@@ -997,7 +1055,7 @@ def merge_chip_qa(qa, chip_qa, min_own_matches=10):
             qa[col].unit = 'arcsec'
     reasons = [str(r) for r in qa['reason'].filled('')] \
         if hasattr(qa['reason'], 'filled') else [str(r) for r in qa['reason']]
-    explained = any(r['chip_bad'] for r in chip_qa)
+    explained = np.any(_misplaced(chip_qa, min_own_matches))
     max_rms = qa.meta.get('max_ref_rms', np.inf)
     waived = [''] * len(qa)
     for i, (e, c) in enumerate(zip(qa['exposure'], qa['chip'])):
@@ -1089,10 +1147,13 @@ def go_scamp_joint(chip_files,
     exposures, farther in each iteration. With `recover_chips`, chips that
     fail the check are placed by an independent search
     (`align_chip_to_reference`) and the field is solved again from there. If
-    chips still fail, it is solved once more without their detections, so
-    that they do not affect the others; they stay flagged. A new solution is
-    kept only if it is better. Solutions in which every chip passes are not
-    touched.
+    chips still fail, it is solved without the detections of those that
+    could not be placed, then also without the one placed with the fewest
+    stars, and last without all that are still misplaced, so that they do
+    not pull on the others; they stay flagged. A chip that has few
+    stars but matches them well is never left out of the solution. A new
+    solution is kept only if it is better (`_better_solution`). Solutions in
+    which every chip passes are not touched.
 
     Parameters
     ----------
@@ -1278,9 +1339,9 @@ def go_scamp_joint(chip_files,
 
     def solve_again(starts, rejected=()):
         """Solve with new starting WCSs and without the detections of the
-        `rejected` chips. Returns the new chip QA if fewer chips fail (with
-        `rejected`: if no other chip fails); otherwise puts the previous
-        solution back and returns None."""
+        `rejected` chips. Returns the new chip QA if the solution is better
+        than the current one (`chip_qa`); otherwise puts the current one
+        back and returns None."""
         outputs = [xmlpath] + [b + '_exp.head' for b in groups]
         previous = {}
         for name in outputs:
@@ -1297,7 +1358,7 @@ def go_scamp_joint(chip_files,
                     _reject_detections(exp_cats[base], drop)
             solve(start_suffix=suffix)
             new_qa = check_chips()
-        except (RuntimeError, OSError, ValueError) as err:
+        except Exception as err:   # the first solution still stands
             warnings.warn('New astrometric solution failed: {0}'.format(err),
                           LBCgoWarning)
         finally:
@@ -1307,11 +1368,10 @@ def go_scamp_joint(chip_files,
                 if any(c in rejected for c in chips):
                     merge_ldac([c.replace('.fits', '.cat') for c in chips],
                                exp_cats[base])
-        if new_qa is not None:
-            fails = failing(new_qa)
-            if (set(fails) <= set(rejected) if rejected
-                    else len(fails) < len(failed)):
-                return new_qa
+        if new_qa is not None and _better_solution(
+                chip_qa, new_qa,
+                [c in rejected for c in all_chips] if rejected else None):
+            return new_qa
         for name, text in previous.items():
             with open(name, 'w') as fh:
                 fh.write(text)
@@ -1329,9 +1389,16 @@ def go_scamp_joint(chip_files,
             print('WARNING: astrometry of {0} chip(s) does not match the '
                   'reference stars: {1}. Solving again.'.format(
                       len(failed), ', '.join(map(os.path.basename, failed))))
-            starts = {}
+            starts, n_fit = {}, {}
             for c in failed:
-                hdr, info = align_chip_to_reference(c, refcat_path)
+                try:
+                    hdr, info = align_chip_to_reference(c, refcat_path)
+                except Exception as err:   # must not abort a registration
+                    warnings.warn('Position search failed for {0}: {1}: '
+                                  '{2}'.format(os.path.basename(c),
+                                               type(err).__name__, err),
+                                  LBCgoWarning)
+                    continue
                 if verbose:
                     print('{0}: {1} ({2[n_peak]} pairs at the peak, '
                           'background {2[background]:.1f}; {2[n_fit]} stars '
@@ -1339,23 +1406,37 @@ def go_scamp_joint(chip_files,
                                            'not found' if hdr is None
                                            else 'position found', info))
                 if hdr is not None:
-                    starts[c] = hdr
-            new_qa = solve_again(starts) if starts else None
-            if new_qa is not None:
-                chip_qa = new_qa
-                still = failing(chip_qa)
-                recovery.update({c: 'realigned' for c in failed
-                                 if c not in still})
-                failed = still
-            else:
-                starts = {}
-            # Chips that cannot be placed must not pull on the others
-            if failed and len(failed) < len(all_chips):
+                    starts[c], n_fit[c] = hdr, info['n_fit']
+            first_failed, left_out, tried = failed, [], set()
+
+            def misplaced():
+                return [c for c, m in zip(all_chips, _misplaced(chip_qa))
+                        if m]
+            # Chips that SCAMP cannot place must not pull on the others: try
+            # with all chips, without those not found, also without the one
+            # found with the fewest stars (SCAMP may lose it again), and
+            # without all that are still misplaced
+            for n_found in (None, 0, 1, len(all_chips)):
+                wrong = misplaced()
+                found = sorted((c for c in wrong if c in starts),
+                               key=n_fit.get)
+                rejected = [] if n_found is None else \
+                    [c for c in wrong
+                     if c not in starts or c in found[:n_found]]
+                if not failed or tuple(rejected) in tried \
+                        or len(rejected) == len(all_chips) \
+                        or not (starts or rejected):
+                    continue
+                tried.add(tuple(rejected))
                 new_qa = solve_again({c: h for c, h in starts.items()
-                                      if c not in failed}, rejected=failed)
+                                      if c not in rejected}, rejected)
                 if new_qa is not None:
-                    chip_qa = new_qa
-                    recovery.update({c: 'left_out' for c in failed})
+                    chip_qa, left_out = new_qa, rejected
+                    failed = failing(chip_qa)
+            recovery.update({c: 'realigned' for c in first_failed
+                             if c in starts and c not in failed
+                             and c not in left_out})
+            recovery.update({c: 'left_out' for c in left_out})
             if recovery:
                 print('Astrometry solved again: ' + ', '.join(
                     '{0} {1}'.format(os.path.basename(c), how)

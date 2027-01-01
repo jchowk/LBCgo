@@ -344,13 +344,19 @@ Correctness on real data:
         `chip_astrometry_qa` are placed by `align_chip_to_reference` (peak of
         the detection − star offsets over rotations of ±3°), and the field is
         solved again from there. Pattern matching stays on: with `MATCH N`
-        the solution diverged. Chips that still fail are left out of a last
-        solution (their detections are flagged), so that they do not bend
-        the distortion of the others. A new solution is kept only if it is
-        better; fields where every chip passes are not touched.
+        the solution diverged. If chips still fail, it is solved without the
+        detections of those not found, then also without the one found with
+        the fewest stars (SCAMP can lose it again, and the others with it),
+        and last without all that are still misplaced. A chip with few stars
+        but a good match (`few_matches` only, ≥ 10 stars) is never left out.
+        A new solution is kept only if it is better (`_better_solution`:
+        fewer chips fail, or the others match Gaia > 10% better); fields
+        where every chip passes are not touched. The search uses the
+        brightest 1500 detections, so crowded fields stay at ~10 s and
+        0.5 GB per chip.
       - QA (`merge_chip_qa`): `ref_rms` and `low_contrast` no longer flag a
         chip that passes its own check (≥ 10 stars, `match_rms` ≤
-        `max_ref_rms`) if another chip of the solution fails; they are kept
+        `max_ref_rms`) if another chip of the solution is misplaced; they are kept
         in the column `waived`. New column `recovery`: `realigned` or
         `left_out`.
       - Result: i with four chips, chip 4 at 0.041–0.048″ against Gaia
