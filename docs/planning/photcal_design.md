@@ -1,8 +1,8 @@
 # `photcal`: zero points for LBCgo mosaics (design)
 
 Status: 2026-12-31. P1 and P3–P5 approved by the PI; P2 revised after the PI's
-comment that AB is preferred (§3.1). Step 1 (§6) is done: `LBCgo/photcal.py`,
-`tests/test_photcal.py`. Implements task D6 of
+comment that AB is preferred (§3.1). Steps 1 and 2 (§6) are done:
+`LBCgo/photcal.py`, `LBCgo/photref.py` and their tests. Implements task D6 of
 `astromatic_path_plan.md` §6.1, and D2/D5 in part. Prototypes: NGC 891
 (`v4_ngc891/lbc_photcal.py`, `08`–`10`, Johnson-Kron-Cousins) and J1717+2814
 (`calibrate_J1717.py`, SDSS; kept with the data in
@@ -113,8 +113,9 @@ the services, cone cache and proper motions of `refcat.py`.
 
 | Function | Does |
 |---|---|
-| `query_gspc`, `query_ps1`, `query_sdss` | Catalog in a cone, cached in the target directory as ECSV with cone and release recorded |
-| `reference_stars` | One table of magnitudes, errors and colors in the requested system; drops blends (Gaia neighbors within 6"), variables, RUWE ≥ 1.4 |
+| `photref.query_gspc`, `query_ps1`, `query_sdss` | Catalog in a cone, cached in the target directory as ECSV with cone and release recorded |
+| `photref.reference_catalogs` | Each catalog in the requested system; drops blends (Gaia neighbors within 6"), variables, RUWE ≥ 1.4, g−r outside 0.2–1.3 |
+| `calibrate_mosaic` | Fits every catalog, adopts one, compares the rest |
 | `mosaic_photometry` | SExtractor on the mosaic with its weight map, plus a core flag from zero- or low-weight pixels |
 | `aperture_correction` | Curve of growth, returned as **the magnitude to add** to reach 12" (negative), so no caller has to know a sign |
 | `fit_zeropoint` | Clipped fit with free or fixed color term, bootstrap errors |
@@ -129,8 +130,8 @@ the services, cone cache and proper motions of `refcat.py`.
 PDF (color, magnitude, field position, curve of growth) if matplotlib is
 installed.
 
-**Color term:** fitted if there are ≥ 30 stars spanning ≥ 0.5 mag in color
-(to be tuned). Otherwise fixed to a value per filter from a small table in
+**Color term:** fitted if there are ≥ 30 stars and its error is below 0.05
+(similar colors give a larger one). Otherwise fixed to a value per filter from a small table in
 `conf/`, with provenance under `calibration/`. If that has no entry either, it
 is set to 0 ± 0.1 and the result marked provisional.
 The catalog errors of the color, and their covariance with the band being
@@ -177,10 +178,15 @@ no `PHOTZP`; one from an earlier run stays, with a warning. Between 10 and 30 st
    mosaics (DR4 GSPC; read only), new minus header is −0.008, −0.008, −0.007
    (J1717 g, r, i), −0.022 (u), −0.003, +0.003, −0.013 (NGC 891 B, V, I) and
    +0.074 (U, against the provisional value); against SDSS, J1717 agrees to
-   0.004 in all four bands. Still to come: `PHOTZPER` lacks the spread between
-   references (0.01 mag in g, r, i; 0.02 in u), which needs step 2.
+   0.004 in all four bands.
 2. **Catalogs:** the three queries, cache and fallback, tested on small saved
    responses; one optional live test.
+   *Done*, in `photref.py`, with a live test behind `LBCGO_NETWORK_TESTS=1`.
+   With the queried catalogs, new minus header is −0.001, −0.006, −0.007,
+   −0.006 for J1717 u, g, r, i, and +0.001, +0.005, −0.009 for NGC 891 B, V, I
+   (U: +0.054, provisional). Zero points from the other catalogs are within
+   0.013 mag of the one adopted, except J1717 i from PS1 (+0.021) and u from
+   GSPC (−0.024).
 3. **Real data, reading the mosaics only:** J1717 and NGC 891.
    *Done when* J1717 g, r, i and NGC 891 B, V agree with the headers within
    0.01 mag, J1717 u within 0.03, NGC 891 I within 0.03 and U within 0.1, and
@@ -200,7 +206,11 @@ One pull request per step.
   mosaics, so it can't correct SCAMP's flux scale per exposure or chip-to-chip
   offsets. PI, 2026-12-31: mosaics first; per chip later, if it proves
   necessary. It would start as a diagnostic, after step 2.
-- The NGC 891 I-band color term. More unsaturated I stars (short exposures or
+- The NGC 891 I-band color term. Part of the puzzle is solved: the PS1 → I
+  transformation used g−r, which levels off for red stars (errors up to
+  0.07 mag at V−I > 1.75) and gave +0.05. With r−i it gives −0.020 ± 0.003,
+  like GSPC DR4 (−0.032 ± 0.014) and SA98 (−0.026). Only the Landolt
+  secondaries (−0.110 ± 0.018) disagree. More unsaturated I stars (short exposures or
   another field) would settle it.
 - Whether to replace the provisional U zero points in the NGC 891 headers with
   the DR4 values. Separate from this module; needs the PI's go-ahead.

@@ -8,9 +8,10 @@ where F is the flux within a 12" diameter aperture (`APERTURE_TOTAL`) in the
 units of the mosaic. ZP includes the extinction at the airmass of the mosaic
 and its SCAMP flux scale, so every mosaic needs its own.
 
-`measure_zeropoint` does the photometry (SExtractor) and the fit, given a
-table of reference stars; `write_photometry` puts the result in the header.
-Catalog queries and the pipeline step are not implemented yet: see
+`calibrate_mosaic` queries the reference catalogs (`LBCgo.photref`), fits
+each, and adopts one; `write_photometry` puts the result in the header.
+`measure_zeropoint` is the fit to one table of reference stars, which may be
+your own. The pipeline does not call this module yet: see
 ``docs/planning/photcal_design.md``.
 
 Magnitude systems: the zero point (``PHOTZP``) is in the system of the
@@ -38,11 +39,12 @@ from astropy.wcs.utils import proj_plane_pixel_scales
 from scipy import ndimage
 
 from .exceptions import LBCgoWarning
+from . import photref
 from .refcat import MAS_TO_DEG
 
 __all__ = ['band_info', 'mosaic_photometry', 'good_stars', 'match_reference',
            'aperture_correction', 'fit_zeropoint', 'fit_illumination',
-           'measure_zeropoint', 'write_photometry']
+           'measure_zeropoint', 'calibrate_mosaic', 'write_photometry']
 
 # Aperture diameters [arcsec] of the curve of growth; the last is the
 # aperture that zero points refer to.
@@ -78,7 +80,8 @@ SYSTEM_NAMES = {'JKC': 'JKC (Landolt)', 'SDSS': 'SDSS'}
 
 MIN_STARS = 10            # fewer: no zero point
 MIN_STARS_COLOR = 30      # fewer: color term not fitted, result provisional
-MIN_COLOR_RANGE = 0.5     # [mag] 5-95% color range needed to fit the term
+MAX_E_COLOR_TERM = 0.05   # a fitted color term less certain than this is
+                          # not used (too narrow a range of colors)
 MIN_STARS_SURFACE = 100   # needed to measure the illumination pattern
 # Error of a color term that is neither fitted nor given with an error: LBC
 # color terms measured so far lie between -0.17 and +0.09
@@ -88,6 +91,10 @@ MAX_E_REFERENCE = 0.05    # [mag] reference stars with larger errors, in the
 # Error [mag] for position-dependent structure when it can't be measured:
 # the rms of the pattern in uncorrected mosaics (NGC 891) is 0.011-0.017
 DEFAULT_STRUCTURE = 0.015
+# Error [mag] of a reference catalog when no independent one can be compared:
+# GSPC, PS1 and SDSS differ by ~0.01 in g, r, i and ~0.03 in u (J1717+2814)
+DEFAULT_REFERENCE = {'u': 0.03, 'U': 0.03}
+DEFAULT_REFERENCE_OTHER = 0.01
 
 _SEX_PARAMS = ['NUMBER', 'ALPHA_J2000', 'DELTA_J2000', 'XWIN_IMAGE',
                'YWIN_IMAGE', 'FLUX_APER({0})', 'FLUXERR_APER({0})',
@@ -464,9 +471,10 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
         System of the reference magnitudes. Default: see `band_info`.
     color_term, e_color_term : float, optional
         Color term to use when it can't be fitted, i.e. with fewer than
-        `MIN_STARS_COLOR` stars or a color range below `MIN_COLOR_RANGE`.
-        None: 0, and the zero point is marked provisional. Without an error,
-        `DEFAULT_E_COLOR_TERM` is assumed.
+        `MIN_STARS_COLOR` stars, or an error above `MAX_E_COLOR_TERM`
+        because their colors are too similar. None: 0, and the zero point is
+        marked provisional. Without an error, `DEFAULT_E_COLOR_TERM` is
+        assumed.
     catalog : Table or None, optional
         `mosaic_photometry` of the mosaic, if already made.
 
@@ -511,7 +519,8 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
            (e_c1 < MAX_E_REFERENCE) & (e_c2 < MAX_E_REFERENCE))
 
     def too_few(n):
-        warnings.warn(f'{name}: only {n} usable reference star(s) '
+        warnings.warn(f'{name}: only {n} usable reference star(s) from '
+                      f'{reference.meta.get("NAME", "the table given")} '
                       f'(at least {MIN_STARS} needed); no zero point',
                       LBCgoWarning)
 
@@ -530,15 +539,16 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
     m_inst = -2.5 * np.log10(flux[use]) + apcor['value']
 
     dm, color, err = mag[use] - m_inst, color[use], np.hypot(e_inst, e_mag)[use]
-    lo, hi = np.percentile(color, [5, 95])
-    free = use.sum() >= MIN_STARS_COLOR and hi - lo >= MIN_COLOR_RANGE
-    fixed = None if free else (color_term or 0.0)
     # Catalog errors of the color, and their covariance with dm, as the band
     # calibrated is usually also in the color. Assumes independent bands.
     e_color = np.hypot(e_c1, e_c2)[use]
     cov = ((int(band == c1) - int(band == c2)) * e_mag**2)[use]
-    fit = fit_zeropoint(dm, color, err, color0, fixed, e_color=e_color,
-                        cov=cov)
+    free = use.sum() >= MIN_STARS_COLOR
+    if free:
+        fit = fit_zeropoint(dm, color, err, color0, e_color=e_color, cov=cov)
+        free = fit['e_c'] < MAX_E_COLOR_TERM
+    if not free:
+        fit = fit_zeropoint(dm, color, err, color0, color_term or 0.0)
     if fit['n'] < MIN_STARS:
         return too_few(fit['n'])
     keep = fit['keep']
@@ -573,8 +583,99 @@ def measure_zeropoint(mosaic, reference, system=None, color_term=None,
                 reference=str(reference.meta.get('NAME', 'unknown')))
 
 
+def calibrate_mosaic(mosaic, system=None, color_term=None, e_color_term=None,
+                     references=None, cache_dir=None, verbose=True):
+    """Zero point of a mosaic from the best reference catalog of its field.
+
+    Fits every catalog and adopts the first, in the order GSPC, PS1, SDSS
+    (SDSS first for u), whose zero point is not provisional; failing that,
+    the one with most stars. The others are the check: their rms difference
+    from the adopted zero point goes into its error.
+
+    Parameters
+    ----------
+    mosaic : str or Path
+        Mosaic written by `go_swarp`. Only read; see `write_photometry`.
+    system, color_term, e_color_term
+        See `measure_zeropoint`.
+    references : dict or None, optional
+        Reference tables by catalog name, as from
+        `photref.reference_catalogs`. Default: query them.
+    cache_dir : str or Path or None, optional
+        Where to keep the catalogs. Default: the directory of the mosaic.
+    verbose : bool, optional
+
+    Returns
+    -------
+    dict or None
+        The adopted `measure_zeropoint` result, plus ``references``, a Table
+        with a row per catalog, and ``e_reference``, the error [mag] due to
+        the choice of catalog (included in ``e_zp``). A u or U zero point
+        from GSPC alone is provisional. None if no catalog gives one.
+    """
+    mosaic = Path(mosaic)
+    info = band_info(fits.getheader(mosaic)['FILTER'], system)
+    band = info['band']
+    if references is None:
+        center, radius = photref.mosaic_footprint(mosaic)
+        references = photref.reference_catalogs(
+            center, radius, info['system'], verbose=verbose,
+            cache_dir=mosaic.parent if cache_dir is None else cache_dir)
+    order = ['SDSS', 'GSPC', 'PS1'] if band == 'u' else ['GSPC', 'PS1', 'SDSS']
+    order = [n for n in order if n in references] + \
+        [n for n in references if n not in order]
+    order = [n for n in order
+             if {band, *info['color']} <= set(references[n].colnames)]
+    if not order:
+        warnings.warn(f'{mosaic.name}: no reference catalog; no zero point',
+                      LBCgoWarning)
+        return None
+
+    cat = mosaic_photometry(mosaic)
+    results = {}
+    for name in order:
+        res = measure_zeropoint(mosaic, references[name], info['system'],
+                                color_term, e_color_term, catalog=cat)
+        if res is not None:
+            results[name] = res
+    if not results:
+        return None
+    firm = [n for n in results if not results[n]['provisional']]
+    adopted = firm[0] if firm else max(results, key=lambda n: results[n]['n'])
+    out = results[adopted]
+
+    # PS1 in the JKC system is fitted to GSPC, so the two are one reference
+    def source(name):
+        return 'GSPC' if name == 'PS1' and info['system'] == 'JKC' else name
+
+    diff = [results[n]['zp'] - out['zp'] for n in firm
+            if source(n) != source(adopted)]
+    out['e_reference'] = float(
+        np.sqrt(np.mean(np.square(diff))) if diff else
+        DEFAULT_REFERENCE.get(band, DEFAULT_REFERENCE_OTHER))
+    out['e_zp'] = float(np.hypot(out['e_zp'], out['e_reference']))
+    if band in 'uU' and adopted == 'GSPC' and not diff:
+        out['provisional'] = True
+
+    table = Table(rows=[dict(
+        catalog=r['reference'], adopted=n == adopted, n=r['n'], zp=r['zp'],
+        e_zp_stat=r['e_zp_stat'], c=r['c'], e_c=r['e_c'], rms=r['rms'],
+        provisional=r['provisional']) for n, r in results.items()])
+    for column in ('zp', 'e_zp_stat', 'c', 'e_c', 'rms'):
+        table[column].format = '.4f'
+    out['references'] = table
+    if verbose:
+        print(f'{mosaic.name}: {band} zero point {out["zp"]:.3f} +- '
+              f'{out["e_zp"]:.3f} ({info["system"]}), {out["zp_ab"]:.3f} (AB)'
+              + ('  PROVISIONAL' if out['provisional'] else ''))
+        table.pprint(max_width=-1)
+    return out
+
+
 def write_photometry(mosaic, result):
-    """Write a `measure_zeropoint` result into the header of a mosaic.
+    """Write a zero point into the header of a mosaic.
+
+    `result` is from `calibrate_mosaic` or `measure_zeropoint`.
 
     Replaces the keywords of an earlier calibration; the pixels are not
     changed. If `result` is None (no zero point), nothing is written, with a
